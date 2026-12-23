@@ -1,0 +1,6 @@
+{
+  "name": "Lens Engine Trainer",
+  "description": "Offline on-device trainer and lexicon inspector for the Lens keyboard engine",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

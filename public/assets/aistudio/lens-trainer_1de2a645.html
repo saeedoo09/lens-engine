@@ -1,0 +1,63 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Lens Engine Trainer</title>
+<meta name="claude:search" content="Clickable Arabic and English UI mockup of Lens Engine Trainer, a phone app for analysing and training a keyboard engine. Screens cover dashboard, import, processing, training, history and settings, in light and dark themes.">
+<style>
+:root{--bg:#f5f4fb;--card:#fff;--tx:#1a1830;--mu:#66637d;--ln:#e4e2f0;--a:#5b45d6;--b:#8b3fc9;--on:#fff;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:14px 14px 110px}header{display:flex;gap:8px;align-items:center}h1{font-size:21px;margin:8px 0;flex:1}
+.c{background:var(--card);border:1px solid var(--ln);border-radius:20px;padding:14px;margin:10px 0}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g .c{margin:0}.n{font-size:24px;font-weight:700}small,.mu{color:var(--mu)}
+.r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--ln)}.r:last-child{border:0}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--ln);border-radius:14px;padding:9px 14px}
+.p{background:linear-gradient(135deg,var(--a),var(--b));color:var(--on);border:0;width:100%;font-weight:700;margin-top:8px}
+.bar{height:8px;background:var(--ln);border-radius:8px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--a),var(--b))}
+nav{position:fixed;bottom:0;inset-inline:0;max-width:500px;margin:auto;padding:0 10px calc(10px + env(safe-area-inset-bottom,0px))}
+nav div{display:flex;gap:4px;padding:6px;border-radius:26px;border:1px solid var(--ln);border-top-color:#fff6;background:color-mix(in srgb,var(--card) 72%,transparent);backdrop-filter:blur(14px);box-shadow:0 8px 24px #0003}
+nav button{flex:1;border:0;border-radius:20px;padding:6px 2px;font-size:12px}nav button.s{background:linear-gradient(135deg,var(--a),var(--b));color:var(--on)}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:block;margin:auto;flex:none}
+.sw{appearance:none;width:50px;height:30px;border-radius:30px;background:var(--ln);position:relative;flex:none;margin:0}.sw:after{content:"";position:absolute;top:2px;left:2px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 5px #0005;transition:.2s}.sw:checked{background:linear-gradient(90deg,var(--a),var(--b))}.sw:checked:after{left:22px}
+.warn{border-color:var(--a)}input[type=range]{width:100%;accent-color:var(--a)}
+dialog{background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:22px;max-width:320px}
+.ic{border-radius:26%;background:linear-gradient(135deg,#5b45d6,#8b3fc9);color:#fff;display:grid;place-items:center}.ic svg{width:65%;height:65%}
+</style></head><body><main><header><h1 id="h"></h1><button id="lg"></button><button id="th">◐</button></header><div id="v"></div></main>
+<nav><div id="nv"></div></nav><dialog id="d"><p id="q"></p><form method="dialog" style="display:flex;gap:8px"><button value="y" class="p" style="margin:0" id="y"></button><button id="no"></button></form></dialog>
+<script>
+const A=window.Android,call=(f,...a)=>A&&A[f]?(A[f](...a),true):false,MAXF=200,MAXB=100*1048576;let D={},L=0,s='home',demo=false,dry=true,hap=true,files=[],pct=0,timer,hist=[];
+const t=(a,e)=>L?e:a,$=id=>document.getElementById(id),R=document.documentElement;
+const I={home:'M4 11l8-7 8 7v9H4z',imp:'M12 4v11m-4-4l4 4 4-4M5 20h14',train:'M13 3L5 14h6l-1 7 9-12h-6z',more:'M5 7h14M5 12h14M5 17h14'};
+const ico=p=>`<svg viewBox="0 0 24 24"><path d="${p}"/></svg>`;
+const logo=n=>`<span class="ic" style="width:${n}px;height:${n}px">${ico('M10 17a7 7 0 110-14 7 7 0 010 14zM15 15l6 6M7 12l3-5 3 5')}</span>`;
+const card=x=>`<div class="c">${x}</div>`,row=(a,b)=>`<div class="r"><span>${a}</span>${b}</div>`,go=(k,n)=>row(n,`<button onclick="nav('${k}')">${t('فتح','Open')}</button>`);
+const esc=x=>String(x).replace(/[<>&"]/g,c=>'&#'+c.charCodeAt(0)+';'),val=(k,v)=>k in D?esc(D[k]):demo?v:'—';
+const stat=(n,v,k)=>card(`<small>${n}</small><div class="n">${val(k,v)}</div>`);
+const btn=(n,f)=>`<button class="p" onclick="${f}">${n}</button>`,sw=(on,f)=>`<input type="checkbox" class="sw" ${on?'checked':''} onchange="${f};tick()">`;
+const empty=x=>card(`<div class="mu">${x}</div>`);
+const S={
+home:['الرئيسية','Dashboard',()=>card(row(t('حالة المحرك','Engine status'),`<b>${D.engine?esc(D.engine):demo?t('متصل (وهمي)','Connected (demo)'):t('غير متصل','Not connected')}</b>`)+btn(t('اختيار ملف المحرك','Choose engine file'),'pick()'))+`<div class="g">${stat(t('الكلمات','Words'),'48,200','words')+stat('Word Pairs','131,900','pairs')+stat(t('اللغات','Languages'),'2','langCount')+stat(t('آخر تدريب','Last training'),'12/20','lastTraining')}</div>`+card(go('exp',t('مستكشف المحرك','Engine Explorer'))+go('langs',t('إحصائيات اللغات','Language Statistics')))],
+imp:['استيراد المحادثات','Import',()=>card(`<b>ZIP · TXT · JSON</b><p class="mu">${t('لحد 200 ملف و100 ميجا','Up to 200 files and 100 MB')}</p>${A?btn(t('اختيار الملفات','Choose files'),"call('pickChats')"):'<input type="file" multiple accept=".zip,.txt,.json" style="max-width:100%" onchange="addFiles(this.files)">'}`)+(files.length?card(files.map(f=>row(`<span style="word-break:break-all">${f.replace(/[<&]/g,'')}</span>`,'✓')).join('')+btn(t('متابعة للمعالجة','Continue to processing'),"nav('proc')")):empty(t('لسه مفيش ملفات. المعاينة وعدد الرسائل والمكرر هيظهروا هنا.','No files yet. Preview, message count and duplicates appear here.')))],
+proc:['معالجة البيانات','Data Processing',()=>card([['تنظيف النصوص','Clean text'],['إزالة الفارغ','Remove empty'],['إزالة المكرر','Remove duplicates'],['الحفاظ على التشكيل','Keep diacritics']].map(x=>row(t(...x),sw(true,''))).join(''))+`<div class="g">${stat(t('الرسائل','Messages'),'3,410','messages')+stat(t('الكلمات','Words'),'21,780','extracted')+stat(t('مكرر','Duplicates'),'188','duplicates')+stat(t('أزواج','Pairs'),'17,020','extractedPairs')}</div>`+btn(t('مراجعة التدريب','Review training'),"nav('train')")],
+train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة','New words'),val('newWords','1,204')],[t('كلمات موجودة','Existing words'),val('oldWords','20,576')],[t('أزواج جديدة','New pairs'),val('newPairs','4,310')],[t('عربي / إنجليزي','Arabic / English'),val('split','70% / 30%')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+card(row(t('تجربة بدون تعديل (Dry Run)','Dry Run (no changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(timer||running?btn(t('إلغاء التدريب','Cancel training'),'stop()'):btn(A?t('ابدأ التدريب','Start training'):t('ابدأ التدريب (محاكاة)','Start training (simulated)'),'ask(start)')))+btn(t('تصدير المحرك المدرَّب','Export trained engine'),"call('exportEngine')")+(pct==100&&!A?card(`<b>${t('قبل / بعد (وهمي)','Before / After (demo)')}</b>`+row(t('الكلمات','Words'),'48,200 → '+(dry?'48,200':'49,404'))):'')],
+exp:['مستكشف المحرك','Engine Explorer',()=>D.engineFiles?card(D.engineFiles.map(f=>row(esc(f.name),esc(f.info))).join('')):empty(t('اختار مجلد المحرك الأول. الملفات وأنواعها وبنيتها هتتعرض هنا بعد فحصها.','Choose the engine folder first. Files, types and structure appear here after inspection.'))],
+langs:['إحصائيات اللغات','Languages',()=>D.langs?card(D.langs.map(x=>row(esc(x.name),`<b>${esc(x.words)} / ${esc(x.pairs)}</b>`)).join('')):demo?card([['العربية','Arabic',70],['الإنجليزية','English',30]].map(x=>`<p>${t(x[0],x[1])} · ${x[2]}%</p><div class="bar"><i style="width:${x[2]}%"></i></div>`).join('')):empty(t('مفيش بيانات لسه.','No data yet.'))],
+hist:['سجل التدريب','Training History',()=>D.history?card(D.history.map(x=>row(esc(x.date),esc(x.result))).join('')):hist.length?card(hist.map(h=>row(h[0],t(h[1]?'تجربة':'محاكاة',h[1]?'Dry run':'Simulated'))).join('')):empty(t('مفيش عمليات تدريب.','No training runs.'))],
+set:['الإعدادات','Settings',()=>card(row(t('ملف المحرك','Engine file'),`<button onclick="pick()">${t('اختيار','Choose')}</button>`)+row(t('اهتزاز خفيف','Haptics'),sw(hap,'hap=this.checked'))+(A?'':row(t('بيانات وهمية للمعاينة','Demo data preview'),sw(demo,'demo=this.checked;draw()')))+row(t('استعادة نسخة احتياطية','Restore backup'),`<button onclick="ask(()=>call('restoreBackup'))">${t('استعادة','Restore')}</button>`))+card(`<b>Lens Engine Trainer</b><p class="mu">${t('تحليل وتدريب محرك لوحة مفاتيح Lens','Analyse and train the Lens keyboard engine')}</p><div style="display:flex;gap:12px;align-items:end">${logo(72)+logo(48)+logo(28)}</div>`)],
+more:['المزيد','More',()=>card(['proc','exp','langs','hist','set'].map(k=>go(k,t(S[k][0],S[k][1]))).join(''))]};
+function draw(){R.lang=L?'en':'ar';R.dir=L?'ltr':'rtl';$('h').textContent=t(S[s][0],S[s][1]);$('lg').textContent=L?'ع':'EN';
+$('v').innerHTML=(demo?card(`⚠️ ${t('الأرقام دي وهمية للمعاينة بس','These numbers are fake, for preview only')}`).replace('"c"','"c warn"'):'')+S[s][2]();
+$('nv').innerHTML=['home','imp','train','more'].map(k=>`<button class="${k==s||(k=='more'&&!['home','imp','train'].includes(s))?'s':''}" onclick="nav('${k}')">${ico(I[k])}${t({home:'الرئيسية',imp:'استيراد',train:'تدريب',more:'المزيد'}[k],{home:'Home',imp:'Import',train:'Train',more:'More'}[k])}</button>`).join('');
+$('y').textContent=t('تأكيد','Confirm');$('no').textContent=t('إلغاء','Cancel')}
+function tick(){hap&&navigator.vibrate&&navigator.vibrate(8)}
+function nav(k){s=k;tick();draw();scrollTo(0,0)}
+function ask(f){$('q').textContent=t('متأكد؟ دي واجهة تجريبية ومفيش ملفات هتتغير.','Are you sure? This is a mockup; no files change.');$('d').returnValue='';$('d').onclose=()=>$('d').returnValue=='y'&&f();$('d').showModal()}
+function pick(){call('pickEngine')||ask(()=>{demo=true;nav('home')})}
+function addFiles(list){const f=[...list];if(f.length>MAXF||f.reduce((a,x)=>a+x.size,0)>MAXB){$('q').textContent=t('الحد الأقصى 200 ملف و100 ميجا','Limit: 200 files and 100 MB');$('d').onclose=null;$('d').showModal();return}files=f.map(x=>x.name);draw()}
+window.Lens={state(o){Object.assign(D,o);if(o.files)files=o.files;draw()},progress(p){pct=p;draw()},done(o){running=false;pct=100;Object.assign(D,o||{});draw()},error(m){running=false;$('q').textContent=m;$('d').onclose=null;$('d').showModal();draw()}};
+let running=false;function start(){if(A){running=true;pct=0;call('startTraining',dry);draw();return}pct=0;timer=setInterval(()=>{pct+=5;if(pct>=100){stop();pct=100;hist.unshift([new Date().toLocaleTimeString('en'),dry])}draw()},200);draw()}
+function stop(){if(A){call('cancelTraining');running=false}clearInterval(timer);timer=0;pct=0;draw()}
+$('lg').onclick=()=>{L^=1;tick();draw()};
+$('th').onclick=()=>{const d=R.dataset.theme?R.dataset.theme=='dark':matchMedia('(prefers-color-scheme:dark)').matches;R.dataset.theme=d?'light':'dark'};
+if(A)A.uiReady&&A.uiReady();
+if(!navigator.language.startsWith('ar'))L=1;draw();
+</script></body></html>

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Lens Engine Trainer</string>
+    <string name="tagline">Train your keyboard on your own words</string>
+    <string name="error_zip_invalid">Could not read ZIP file</string>
+    <string name="error_zip_slip">Blocked unsafe path inside ZIP archive</string>
+    <string name="error_zip_bomb">Archive exceeds safety limits</string>
+    <string name="error_lex_build_failed">Could not build lexicon</string>
+</resources>

@@ -1,0 +1,675 @@
+package com.example
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.HapticFeedbackConstants
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
+import com.example.data.TrainerDatabase
+import com.example.engine.io.SafeZipExtractor
+import com.example.engine.lens.LexReader
+import com.example.engine.lens.ProjectInspector
+import com.example.engine.lens.StreamingLexBuilder
+import com.example.engine.processing.ChatImporter
+import com.example.engine.processing.ProcessingService
+import com.example.ui.TrainerBridge
+import com.example.ui.TrainerStateStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var webView: WebView
+    private lateinit var stateStore: TrainerStateStore
+    private lateinit var inspector: ProjectInspector
+    private lateinit var database: TrainerDatabase
+    private lateinit var chatImporter: ChatImporter
+
+    private val workCancelled = AtomicBoolean(false)
+    private var workActive = false
+    private var pendingMissingFileName: String? = null
+    private var pendingStartProcessingAfterPermission = false
+    private var currentResetProcessing = false
+
+    private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            evalJs("window.Lens&&window.Lens.back&&window.Lens.back()")
+        }
+    }
+
+    private val pickEngineZipLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) handleEngineZip(uri)
+    }
+
+    private val pickMissingFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val name = pendingMissingFileName
+        pendingMissingFileName = null
+        if (uri != null && !name.isNullOrBlank()) handleMissingFile(name, uri)
+    }
+
+    private val pickChatsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) handleChatImport(uris)
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        if (pendingStartProcessingAfterPermission) {
+            pendingStartProcessingAfterPermission = false
+            launchProcessingService(currentResetProcessing)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        onBackPressedDispatcher.addCallback(this, backCallback)
+
+        stateStore = TrainerStateStore(this)
+        database = TrainerDatabase.get(this)
+        inspector = ProjectInspector(
+            projectDir = File(filesDir, "engine_project"),
+            overridesDir = File(filesDir, "engine_overrides"),
+            lexOutDir = File(noBackupFilesDir, "lex"),
+            workDir = File(cacheDir, "lex_work")
+        )
+        chatImporter = ChatImporter(
+            chatsDir = File(filesDir, "imported_chats"),
+            database = database
+        )
+
+        val isDark = resolveIsDark()
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(getColor(if (isDark) R.color.lens_bg_dark else R.color.lens_bg_light))
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(getColor(if (isDark) R.color.lens_bg_dark else R.color.lens_bg_light))
+            isHorizontalScrollBarEnabled = false
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportMultipleWindows(false)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean = request?.url?.toString()?.startsWith("file:///android_asset/") != true
+            }
+            addJavascriptInterface(TrainerBridge(this@MainActivity), "Android")
+        }
+
+        rootContainer.addView(webView)
+        // Apply real WindowInsets to the native wrapper container (WebView ignores its own padding)
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        applySystemBarsTheme(isDark)
+        setContentView(rootContainer)
+        webView.loadUrl("file:///android_asset/lens-trainer.html")
+
+        // Observe live foreground processing service progress
+        lifecycleScope.launch {
+            ProcessingService.status.collect { st ->
+                if (st.active) {
+                    pushWork(active = true, pct = st.pct, stage = st.stage, detail = st.detail)
+                } else if (st.stage == "done" || st.stage == "cancelled" || st.stage == "error") {
+                    refreshDatabaseSummary()
+                    pushWork(active = false, pct = st.pct, stage = st.stage, detail = st.detail)
+                    if (st.error != null) pushError(st.error)
+                }
+            }
+        }
+    }
+
+    override fun onUiReady() {
+        lifecycleScope.launch {
+            refreshDatabaseSummary()
+            pushState()
+        }
+    }
+
+    override fun onPickEngine() {
+        runOnUiThread {
+            pickEngineZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+        }
+    }
+
+    override fun onPickMissingFile(exactName: String) {
+        pendingMissingFileName = exactName
+        runOnUiThread {
+            pickMissingFileLauncher.launch(arrayOf("*/*"))
+        }
+    }
+
+    override fun onSelectEdition(edition: String) {
+        val projectName = stateStore.projectName ?: return
+        if (workActive) return
+        workCancelled.set(false)
+        workActive = true
+        pushWork(true, 10, "building_lex", edition.uppercase(Locale.US))
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    inspector.inspect(
+                        projectName = projectName,
+                        preferredEdition = edition,
+                        isCancelled = { workCancelled.get() },
+                        onProgress = { lang, idx, total, sub ->
+                            val pct = (((idx + sub) / maxOf(total, 1)) * 95f).toInt().coerceIn(5, 95)
+                            pushWork(true, pct, "building_lex", lang.uppercase(Locale.US))
+                        }
+                    )
+                }
+                stateStore.saveInspection(report)
+                refreshDatabaseSummary()
+                pushWork(false, 100, "done", "")
+                if (report.errors.isNotEmpty()) {
+                    pushError(localizeError("lex_build_failed"))
+                }
+            } catch (_: StreamingLexBuilder.CancelledException) {
+                pushWork(false, 0, "cancelled", "")
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("lex_build_failed"))
+            } finally {
+                workActive = false
+            }
+        }
+    }
+
+    override fun onPickChats() {
+        runOnUiThread {
+            pickChatsLauncher.launch(
+                arrayOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "text/plain",
+                    "application/json"
+                )
+            )
+        }
+    }
+
+    override fun onRemoveChatFile(fileId: Long) {
+        lifecycleScope.launch {
+            val remaining = withContext(Dispatchers.IO) {
+                val dao = database.dao()
+                val target = dao.getFileById(fileId)
+                if (target != null) {
+                    File(target.storedPath).delete()
+                    dao.deleteFileById(fileId)
+                }
+                dao.getAllFiles()
+            }
+            if (remaining.isEmpty()) {
+                withContext(Dispatchers.IO) {
+                    database.dao().clearWordCounts()
+                    database.dao().clearBigramCounts()
+                    database.dao().clearTrigramCounts()
+                    database.dao().clearSeenMessages()
+                    database.dao().clearHoldout()
+                }
+                refreshDatabaseSummary()
+                pushState()
+            } else {
+                refreshDatabaseSummary()
+                pushState()
+                startProcessingWithPermission(resetFirst = true)
+            }
+        }
+    }
+
+    override fun onClearImportedData() {
+        ProcessingService.cancel()
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                val dao = database.dao()
+                dao.clearFiles()
+                dao.clearWordCounts()
+                dao.clearBigramCounts()
+                dao.clearTrigramCounts()
+                dao.clearSeenMessages()
+                dao.clearHoldout()
+                File(filesDir, "imported_chats").deleteRecursively()
+            }
+            refreshDatabaseSummary()
+            pushState()
+        }
+    }
+
+    override fun onStartProcessing() {
+        startProcessingWithPermission(resetFirst = true)
+    }
+
+    override fun onStartTraining(dryRun: Boolean) {
+        pushError(localizeError("stage3_training"))
+    }
+
+    override fun onCancelTraining() {
+        ProcessingService.cancel()
+        workCancelled.set(true)
+        pushWork(false, 0, "cancelled", "")
+    }
+
+    override fun onCancelWork() {
+        workCancelled.set(true)
+        ProcessingService.cancel()
+    }
+
+    override fun onRestoreBackup() {
+        pushError(localizeError("stage3_backup"))
+    }
+
+    override fun onExportEngine() {
+        pushError(localizeError("stage3_export"))
+    }
+
+    override fun onTryEngine() {
+        pushError(localizeError("stage3_try"))
+    }
+
+    override fun onSetOption(key: String, value: Boolean) {
+        stateStore.setOption(key, value)
+    }
+
+    override fun onSetLang(lang: String) {
+        stateStore.language = lang
+        pushState()
+    }
+
+    override fun onSetTheme(theme: String) {
+        stateStore.theme = theme
+        runOnUiThread {
+            val isDark = resolveIsDark()
+            val bg = getColor(if (isDark) R.color.lens_bg_dark else R.color.lens_bg_light)
+            rootContainer.setBackgroundColor(bg)
+            webView.setBackgroundColor(bg)
+            applySystemBarsTheme(isDark)
+        }
+    }
+
+    override fun onSetScreen(screen: String, canGoBack: Boolean) {
+        runOnUiThread {
+            backCallback.isEnabled = canGoBack
+        }
+    }
+
+    override fun onHaptic() {
+        if (!stateStore.getOption("haptics", true)) return
+        runOnUiThread {
+            webView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    private fun handleEngineZip(uri: Uri) {
+        if (workActive) return
+        workCancelled.set(false)
+        workActive = true
+        val displayName = queryDisplayName(uri) ?: "project.zip"
+        val sizeBytes = queryFileSize(uri)
+
+        val lowerName = displayName.lowercase(Locale.US)
+        if (lowerName.contains('.') && !lowerName.endsWith(".zip")) {
+            workActive = false
+            pushError(localizeError("not_zip"))
+            return
+        }
+
+        pushWork(true, 1, "extracting", displayName)
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        inspector.importProjectZip(
+                            input = stream,
+                            projectName = displayName,
+                            archiveSizeBytes = sizeBytes,
+                            preferredEdition = stateStore.selectedEdition,
+                            isCancelled = { workCancelled.get() },
+                            onProgress = { pct, stage, detail ->
+                                pushWork(true, pct, stage, detail)
+                            }
+                        )
+                    } ?: throw ProjectInspector.InvalidEngineException("open_failed", "Could not open file")
+                }
+                stateStore.saveInspection(report)
+                refreshDatabaseSummary()
+                pushWork(false, 100, "done", "")
+                if (report.errors.isNotEmpty()) {
+                    pushError(localizeError("lex_build_failed"))
+                }
+            } catch (_: StreamingLexBuilder.CancelledException) {
+                pushWork(false, 0, "cancelled", "")
+            } catch (e: ProjectInspector.InvalidEngineException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError(e.errorCode))
+            } catch (_: SafeZipExtractor.ZipSlipException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("zip_slip"))
+            } catch (_: SafeZipExtractor.ZipBombException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("zip_bomb"))
+            } catch (_: OutOfMemoryError) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("oom"))
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("zip_invalid"))
+            } finally {
+                workActive = false
+            }
+        }
+    }
+
+    private fun handleMissingFile(exactName: String, uri: Uri) {
+        if (workActive) return
+        workCancelled.set(false)
+        workActive = true
+        val projectName = stateStore.projectName ?: "GlassKeyboard"
+        pushWork(true, 15, "building_lex", exactName)
+        lifecycleScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        inspector.addMissingFile(exactName, stream)
+                    } ?: error("open_failed")
+                    inspector.inspect(
+                        projectName = projectName,
+                        preferredEdition = stateStore.selectedEdition,
+                        isCancelled = { workCancelled.get() },
+                        onProgress = { lang, idx, total, sub ->
+                            val pct = (20f + ((idx + sub) / maxOf(total, 1)) * 75f).toInt().coerceIn(20, 95)
+                            pushWork(true, pct, "building_lex", lang.uppercase(Locale.US))
+                        }
+                    )
+                }
+                stateStore.saveInspection(report)
+                refreshDatabaseSummary()
+                pushWork(false, 100, "done", "")
+                if (report.errors.isNotEmpty()) {
+                    pushError(localizeError("lex_build_failed"))
+                }
+            } catch (_: StreamingLexBuilder.CancelledException) {
+                pushWork(false, 0, "cancelled", "")
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("add_file_failed"))
+            } finally {
+                workActive = false
+            }
+        }
+    }
+
+    private fun handleChatImport(uris: List<Uri>) {
+        if (workActive) return
+        workCancelled.set(false)
+        workActive = true
+        pushWork(true, 2, "importing_chats", "${uris.size}")
+        lifecycleScope.launch {
+            try {
+                val items = uris.map { uri ->
+                    Triple(
+                        queryDisplayName(uri) ?: "chat.txt",
+                        queryFileSize(uri),
+                        { contentResolver.openInputStream(uri) }
+                    )
+                }
+                val summary = withContext(Dispatchers.IO) {
+                    chatImporter.importStreams(
+                        items = items,
+                        isCancelled = { workCancelled.get() },
+                        onProgress = { pct, detail -> pushWork(true, pct, "importing_chats", detail) }
+                    )
+                }
+                refreshDatabaseSummary()
+                pushWork(false, 100, "done", "")
+                if (summary.skippedInvalid > 0 && summary.addedFiles.isEmpty()) {
+                    pushError(localizeError("invalid_chat_files"))
+                } else if (summary.addedFiles.isNotEmpty()) {
+                    startProcessingWithPermission(resetFirst = false)
+                }
+            } catch (e: ChatImporter.ImportValidationException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError(e.code))
+            } catch (_: SafeZipExtractor.ZipSlipException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("zip_slip"))
+            } catch (_: SafeZipExtractor.ZipBombException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("chat_limit"))
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("import_failed"))
+            } finally {
+                workActive = false
+            }
+        }
+    }
+
+    private fun startProcessingWithPermission(resetFirst: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingStartProcessingAfterPermission = true
+                currentResetProcessing = resetFirst
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        launchProcessingService(resetFirst)
+    }
+
+    private fun launchProcessingService(resetFirst: Boolean) {
+        ProcessingService.start(this, resetFirst)
+    }
+
+    private suspend fun refreshDatabaseSummary() = withContext(Dispatchers.IO) {
+        val dao = database.dao()
+        val files = dao.getAllFiles()
+        val messages = dao.totalMessages()
+        val duplicates = dao.totalDuplicates()
+        val extractedWords = dao.totalExtractedWords()
+        val extractedPairs = dao.totalExtractedPairs()
+        val holdoutCount = dao.countHoldout()
+        val activeLangs = dao.activeLangs()
+        val history = dao.getHistory()
+
+        val lexDir = File(noBackupFilesDir, "lex")
+        var totalNewWords = 0
+        var totalOldWords = 0
+        var hasLexForComparison = false
+        var totalNewBigrams = 0
+        var totalNewTrigrams = 0
+        var arTotal = 0
+        var enTotal = 0
+
+        val chatLangs = JSONArray()
+        for (lang in activeLangs) {
+            val uWords = dao.countUniqueWords(lang)
+            val sWords = dao.sumWords(lang)
+            val eligibleWords = dao.countEligibleTrainedWords(lang)
+            val uBigrams = dao.countUniqueBigrams(lang)
+            val eligibleBigrams = dao.countEligibleBigrams(lang).coerceAtMost(30_000)
+            val uTrigrams = dao.countUniqueTrigrams(lang)
+            val eligibleTrigrams = dao.countEligibleTrigrams(lang).coerceAtMost(20_000)
+
+            totalNewBigrams += eligibleBigrams
+            totalNewTrigrams += eligibleTrigrams
+            if (lang == "ar") arTotal += sWords
+            if (lang == "en") enTotal += sWords
+
+            val lexFile = File(lexDir, "lex_$lang.bin")
+            if (lexFile.isFile) {
+                hasLexForComparison = true
+                runCatching {
+                    val reader = LexReader.map(lexFile)
+                    val sample = dao.sampleEligibleWords(lang)
+                    var existing = 0
+                    var novel = 0
+                    for (w in sample) {
+                        if (reader.exact(w.lowercase(Locale.US)) >= 0) existing++ else novel++
+                    }
+                    totalOldWords += existing
+                    totalNewWords += novel
+                }
+            } else {
+                totalNewWords += eligibleWords.coerceAtMost(10_000)
+            }
+
+            chatLangs.put(JSONObject().apply {
+                put("code", lang)
+                put("name", lang.uppercase(Locale.US))
+                put("words", uWords)
+                put("pairs", uBigrams)
+                put("triples", uTrigrams)
+                put("eligibleWords", eligibleWords)
+                put("eligibleBigrams", eligibleBigrams)
+                put("eligibleTrigrams", eligibleTrigrams)
+            })
+        }
+
+        val sumBoth = arTotal + enTotal
+        val arPct = if (sumBoth > 0) ((arTotal * 100.0) / sumBoth).toInt() else null
+        val enPct = if (arPct != null) (100 - arPct) else null
+
+        stateStore.updateProcessingSummary(
+            files = files,
+            messages = messages,
+            duplicates = duplicates,
+            extractedWords = extractedWords,
+            extractedPairs = extractedPairs,
+            holdoutCount = holdoutCount,
+            newWords = if (messages > 0 && (hasLexForComparison || totalNewWords > 0)) totalNewWords else null,
+            oldWords = if (messages > 0 && hasLexForComparison) totalOldWords else null,
+            newBigrams = totalNewBigrams,
+            newTrigrams = totalNewTrigrams,
+            arPercent = arPct,
+            enPercent = enPct,
+            chatLangStats = chatLangs,
+            history = history
+        )
+    }
+
+    private fun pushWork(active: Boolean, pct: Int, stage: String, detail: String) {
+        val obj = JSONObject().apply {
+            put("active", active)
+            put("pct", pct)
+            put("stage", stage)
+            put("detail", detail)
+        }
+        evalJs("window.Lens&&window.Lens.state(${stateStore.buildStateJson(obj)})")
+    }
+
+    private fun pushState() {
+        evalJs("window.Lens&&window.Lens.state(${stateStore.buildStateJson()})")
+    }
+
+    private fun pushError(message: String) {
+        evalJs("window.Lens&&window.Lens.error(${JSONObject.quote(message)})")
+    }
+
+    private fun evalJs(script: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                webView.evaluateJavascript(script, null)
+            }
+        }
+    }
+
+    private fun localizeError(code: String): String {
+        val ar = stateStore.language == "ar"
+        return when (code) {
+            "not_zip" -> if (ar) "الملف المختار ليس أرشيف ZIP صالح." else "The selected file is not a valid ZIP archive."
+            "not_engine_zip" -> if (ar) "هذا الـ ZIP لا يحتوي على ملفات محرك Lens." else "This ZIP does not contain Lens engine files."
+            "zip_slip" -> if (ar) "تم حظر مسار غير آمن داخل الملف المضغوط." else "Blocked an unsafe path inside the ZIP archive."
+            "zip_bomb" -> if (ar) "حجم الملف المضغوط يتجاوز حد الأمان المسموح." else "This archive exceeds the safety limits."
+            "chat_limit", "limit_bytes" -> if (ar) "تجاوزت الحد الأقصى: 100 ميجا بعد فك الضغط." else "Limit exceeded: 100 MB maximum after extraction."
+            "limit_files" -> if (ar) "تجاوزت الحد الأقصى: 200 ملف." else "Limit exceeded: 200 files maximum."
+            "oom" -> if (ar) "الذاكرة غير كافية لمعالجة هذا الملف على الجهاز." else "Not enough memory to process this file on device."
+            "lex_build_failed" -> if (ar) "تعذر بناء أحد ملفات القاموس. تأكد من صحة ملفات المصدر." else "Could not build one of the lexicons. Check the source files."
+            "add_file_failed" -> if (ar) "تعذرت إضافة الملف المحدد." else "Could not add the selected file."
+            "invalid_chat_files" -> if (ar) "لا توجد ملفات TXT أو JSON أو ZIP صالحة." else "No valid TXT, JSON, or ZIP chat files were found."
+            "import_failed" -> if (ar) "تعذر استيراد ملفات المحادثات." else "Could not import the selected chat files."
+            "stage3_training" -> if (ar) "تنفيذ التدريب وحفظ النتائج يتبع المرحلة الثالثة." else "Running training belongs to Stage 3."
+            "stage3_backup" -> if (ar) "استعادة النسخة الاحتياطية تتبع المرحلة الثالثة." else "Backup restore belongs to Stage 3."
+            "stage3_export" -> if (ar) "تصدير ملفات التدريب وفرق التعديل يتبع المرحلة الثالثة." else "Exporting trained files and diff belongs to Stage 3."
+            "stage3_try" -> if (ar) "اختبار المحرك قبل وبعد يتبع المرحلة الثالثة." else "Try the engine and Before/After test belong to Stage 3."
+            else -> if (ar) "تعذر قراءة الملف. تأكد أنه ملف ZIP سليم." else "Could not read the file. Make sure it is a valid ZIP."
+        }
+    }
+
+    private fun resolveIsDark(): Boolean = when (stateStore.theme) {
+        "dark" -> true
+        "light" -> false
+        else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun applySystemBarsTheme(isDark: Boolean) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    private fun queryFileSize(uri: Uri): Long = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L)
+
+    override fun onDestroy() {
+        webView.destroy()
+        super.onDestroy()
+    }
+}

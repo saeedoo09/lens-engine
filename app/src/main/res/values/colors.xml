@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lens_bg_light">#FFF5F4FB</color>
+    <color name="lens_bg_dark">#FF0D0D0D</color>
+    <color name="lens_accent_start">#FF5B45D6</color>
+    <color name="lens_accent_end">#FF8B3FC9</color>
+</resources>
