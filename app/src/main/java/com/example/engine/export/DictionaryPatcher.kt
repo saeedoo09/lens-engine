@@ -96,7 +96,7 @@ object DictionaryPatcher {
             // 8. candidates(): include trained prefix matches not already in learned
             "for ((w, c) in learned) if (c > 0 && ln(w).startsWith(p)) put(w, score(w, exactIdx(w) ?: -1, prev, prev2) + if (ln(w) == p) 60 else 0)" to
                 "for ((w, c) in learned) if (c > 0 && ln(w).startsWith(p)) put(w, score(w, exactIdx(w) ?: -1, prev, prev2) + if (ln(w) == p) 60 else 0)\n" +
-                "        for ((w, c) in trained) if (c > 0 && w !in learned && norm(w).startsWith(p)) put(w, score(w, exactIdx(w) ?: -1, prev, prev2) + if (norm(w) == p) 60 else 0)",
+                "        for ((w, c) in trained) if (c > 0 && !learned.containsKey(w) && norm(w).startsWith(p)) put(w, score(w, exactIdx(w) ?: -1, prev, prev2) + if (norm(w) == p) 60 else 0)",
 
             // 9. correctionAny(): skip correcting trained words
             "if ((learned[typed] ?: 0) >= 2) return null" to

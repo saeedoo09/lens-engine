@@ -39,6 +39,8 @@ class DictionaryPatcherAndExportTest {
         assertTrue(first.patchedSource.contains("private val trained = java.util.concurrent.ConcurrentHashMap<String, Int>()"))
         assertTrue(first.patchedSource.contains("assets/trained_\$lang.tsv"))
         assertTrue(first.patchedSource.contains("private fun wordCount(w: String): Int = maxOf(learned[w] ?: 0, trained[w] ?: 0)"))
+        assertTrue(first.patchedSource.contains("!learned.containsKey(w)"))
+        assertFalse(first.patchedSource.contains("w !in learned"))
         // Confirm save(), clearLearned(), trimLearned(), and learnedWords() do NOT write or touch trained
         assertTrue(first.unifiedDiff.startsWith("--- a/Dictionary.kt\n+++ b/Dictionary.kt\n"))
         assertFalse(first.unifiedDiff.contains("writeAtomic(learnedFile, snap.trained"))
