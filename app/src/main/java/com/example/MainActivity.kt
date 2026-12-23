@@ -187,7 +187,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
 
     override fun onSelectEdition(edition: String) {
         val projectName = stateStore.projectName ?: return
-        if (workActive || ProcessingService.status.value.active) return
+        if (workActive || ProcessingService.isBusy()) return
         workCancelled.set(false)
         workActive = true
         pushWork(true, 10, "building_lex", edition.uppercase(Locale.US))
@@ -235,7 +235,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onRemoveChatFile(fileId: Long) {
-        if (ProcessingService.status.value.active) {
+        if (ProcessingService.isBusy()) {
             pushError(localizeError("busy_processing"))
             return
         }
@@ -268,7 +268,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onClearImportedData() {
-        if (ProcessingService.status.value.active) {
+        if (ProcessingService.isBusy()) {
             pushError(localizeError("busy_processing"))
             return
         }
@@ -414,7 +414,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     private fun handleMissingFile(exactName: String, uri: Uri) {
-        if (workActive) return
+        if (workActive || ProcessingService.isBusy()) return
         workCancelled.set(false)
         workActive = true
         val projectName = stateStore.projectName ?: "GlassKeyboard"
@@ -423,17 +423,18 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             try {
                 val report = withContext(Dispatchers.IO) {
                     contentResolver.openInputStream(uri)?.use { stream ->
-                        inspector.addMissingFile(exactName, stream)
-                    } ?: error("open_failed")
-                    inspector.switchEdition(
-                        projectName = projectName,
-                        preferredEdition = stateStore.selectedEdition ?: "v2",
-                        isCancelled = { workCancelled.get() },
-                        onProgress = { lang, idx, total, sub ->
-                            val pct = (20f + ((idx + sub) / maxOf(total, 1)) * 75f).toInt().coerceIn(20, 95)
-                            pushWork(true, pct, "building_lex", lang.uppercase(Locale.US))
-                        }
-                    )
+                        inspector.addMissingFileAndRebuild(
+                            exactName = exactName,
+                            input = stream,
+                            projectName = projectName,
+                            preferredEdition = stateStore.selectedEdition ?: "v2",
+                            isCancelled = { workCancelled.get() },
+                            onProgress = { lang, idx, total, sub ->
+                                val pct = (20f + ((idx + sub) / maxOf(total, 1)) * 75f).toInt().coerceIn(20, 95)
+                                pushWork(true, pct, "building_lex", lang.uppercase(Locale.US))
+                            }
+                        )
+                    } ?: throw ProjectInspector.InvalidEngineException("open_failed", "Could not open file")
                 }
                 stateStore.saveInspection(report)
                 refreshDatabaseSummary()
@@ -443,6 +444,9 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 }
             } catch (_: StreamingLexBuilder.CancelledException) {
                 pushWork(false, 0, "cancelled", "")
+            } catch (e: ProjectInspector.InvalidEngineException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError(e.errorCode))
             } catch (_: Throwable) {
                 pushWork(false, 0, "error", "")
                 pushError(localizeError("add_file_failed"))
@@ -648,6 +652,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "limit_files" -> if (ar) "تجاوزت الحد الأقصى: 200 ملف." else "Limit exceeded: 200 files maximum."
             "oom" -> if (ar) "الذاكرة غير كافية لمعالجة هذا الملف على الجهاز." else "Not enough memory to process this file on device."
             "lex_build_failed" -> if (ar) "تعذر بناء أحد ملفات القاموس. تأكد من صحة ملفات المصدر." else "Could not build one of the lexicons. Check the source files."
+            "file_too_large" -> if (ar) "حجم الملف أكبر من الحد الأقصى المسموح (200 ميجا)." else "File exceeds the 200 MB limit."
             "add_file_failed" -> if (ar) "تعذرت إضافة الملف المحدد." else "Could not add the selected file."
             "invalid_chat_files" -> if (ar) "لا توجد ملفات TXT أو JSON أو ZIP صالحة." else "No valid TXT, JSON, or ZIP chat files were found."
             "import_failed" -> if (ar) "تعذر استيراد ملفات المحادثات." else "Could not import the selected chat files."

@@ -61,6 +61,7 @@ class ProjectInspector(
         )
         val OPTIONAL_KOTLIN_FILES = listOf("LexGen.kt")
         val SEED_FILES = listOf("seed_ar.tsv", "seed_en.tsv")
+        const val MAX_MISSING_FILE_BYTES = 200L * 1024 * 1024
 
         private val RECOGNIZED_PREFIXES = listOf("dict_", "ngrams_", "own_", "seed_", "lex_")
 
@@ -180,10 +181,14 @@ class ProjectInspector(
                 throw InvalidEngineException("lex_build_failed", report.errors.joinToString("; "))
             }
 
-            // Atomically swap staging dirs into live dirs only after all lexicons succeed
-            swapDir(stageProjectDir, projectDir)
-            swapDir(stageOverridesDir, overridesDir)
-            swapDir(stageLexDir, lexOutDir)
+            // Atomically swap staging dirs into live dirs with rollback if any step fails
+            swapDirsAtomically(
+                listOf(
+                    stageProjectDir to projectDir,
+                    stageOverridesDir to overridesDir,
+                    stageLexDir to lexOutDir
+                )
+            )
 
             onProgress?.invoke(100, "done", projectName)
 
@@ -207,22 +212,106 @@ class ProjectInspector(
     }
 
     /** Adds or replaces a single missing file by exact name inside private overrides storage. */
-    fun addMissingFile(exactName: String, input: InputStream): File {
+    fun addMissingFile(exactName: String, input: InputStream): File =
+        writeMissingFileToDir(overridesDir, exactName, input)
+
+    /**
+     * Stages a missing/override file alongside existing overrides, rebuilds lexicons inside a
+     * staging directory, and swaps BOTH overrides and lexicons into place only on full success.
+     * On failure, size-limit violation, or cancel, live overrides and lexicons remain untouched.
+     */
+    fun addMissingFileAndRebuild(
+        exactName: String,
+        input: InputStream,
+        projectName: String,
+        preferredEdition: String,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((lang: String, index: Int, total: Int, subFraction: Float) -> Unit)? = null
+    ): InspectionReport {
+        val stageOverridesDir = File(overridesDir.parentFile, "${overridesDir.name}_stage")
+        val stageLexDir = File(lexOutDir.parentFile, "${lexOutDir.name}_stage")
+        stageOverridesDir.deleteRecursively()
+        stageLexDir.deleteRecursively()
+        try {
+            if (overridesDir.isDirectory) {
+                overridesDir.copyRecursively(stageOverridesDir, overwrite = true)
+            } else {
+                stageOverridesDir.mkdirs()
+            }
+            writeMissingFileToDir(stageOverridesDir, exactName, input)
+            if (isCancelled()) throw StreamingLexBuilder.CancelledException()
+
+            stageLexDir.mkdirs()
+            val staged = ProjectInspector(projectDir, stageOverridesDir, stageLexDir, workDir)
+            val report = staged.inspect(
+                projectName = projectName,
+                preferredEdition = preferredEdition,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+            if (isCancelled()) throw StreamingLexBuilder.CancelledException()
+            if (report.errors.isNotEmpty()) {
+                throw InvalidEngineException("lex_build_failed", report.errors.joinToString("; "))
+            }
+            swapDirsAtomically(
+                listOf(
+                    stageOverridesDir to overridesDir,
+                    stageLexDir to lexOutDir
+                )
+            )
+            return inspectPathsOnly(
+                projectName = report.projectName,
+                fileCount = report.fileCount,
+                totalExtractedBytes = report.totalExtractedBytes,
+                preferredEdition = report.selectedEdition,
+                builtLexicons = report.builtLexicons.map { b ->
+                    b.copy(outputFile = File(lexOutDir, b.outputFile.name))
+                },
+                errors = emptyList()
+            )
+        } catch (t: Throwable) {
+            stageOverridesDir.deleteRecursively()
+            stageLexDir.deleteRecursively()
+            throw t
+        }
+    }
+
+    private fun writeMissingFileToDir(destDir: File, exactName: String, input: InputStream): File {
         require(exactName.isNotBlank() && !exactName.contains('/') && !exactName.contains('\\') && !exactName.contains("..")) {
             "Invalid file name"
         }
-        overridesDir.mkdirs()
-        val target = File(overridesDir, exactName)
-        val tmp = File(overridesDir, "$exactName.tmp")
-        tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
+        destDir.mkdirs()
+        val target = File(destDir, exactName)
+        val tmp = File(destDir, "$exactName.tmp")
+        var total = 0L
+        try {
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_MISSING_FILE_BYTES) {
+                        throw InvalidEngineException(
+                            "file_too_large",
+                            "File exceeds ${MAX_MISSING_FILE_BYTES / (1024 * 1024)} MB limit"
+                        )
+                    }
+                    out.write(buf, 0, read)
+                }
             }
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            return target
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
         }
-        return target
     }
 
     /**
@@ -250,7 +339,7 @@ class ProjectInspector(
             if (report.errors.isNotEmpty()) {
                 throw InvalidEngineException("lex_build_failed", report.errors.joinToString("; "))
             }
-            swapDir(stageLexDir, lexOutDir)
+            swapDirsAtomically(listOf(stageLexDir to lexOutDir))
             return inspectPathsOnly(
                 projectName = report.projectName,
                 fileCount = report.fileCount,
@@ -500,17 +589,42 @@ class ProjectInspector(
         return byName
     }
 
-    private fun swapDir(staged: File, live: File) {
-        val old = File(live.parentFile, "${live.name}_old")
-        old.deleteRecursively()
-        if (live.exists() && !live.renameTo(old)) {
-            live.deleteRecursively()
+    private fun swapDirsAtomically(pairs: List<Pair<File, File>>) {
+        val backups = ArrayList<Triple<File, File, Boolean>>(pairs.size)
+        try {
+            for ((staged, live) in pairs) {
+                val old = File(live.parentFile, "${live.name}_old")
+                old.deleteRecursively()
+                val hadLive = live.exists()
+                if (hadLive && !live.renameTo(old)) {
+                    throw IOException("Failed to rotate existing directory: ${live.name}")
+                }
+                backups += Triple(live, old, hadLive)
+                if (!staged.renameTo(live)) {
+                    try {
+                        staged.copyRecursively(live, overwrite = true)
+                        staged.deleteRecursively()
+                    } catch (e: Throwable) {
+                        live.deleteRecursively()
+                        throw e
+                    }
+                }
+            }
+            for ((_, old, _) in backups) {
+                old.deleteRecursively()
+            }
+        } catch (t: Throwable) {
+            for ((live, old, hadLive) in backups.asReversed()) {
+                live.deleteRecursively()
+                if (hadLive && old.exists()) {
+                    if (!old.renameTo(live)) {
+                        runCatching { old.copyRecursively(live, overwrite = true) }
+                        old.deleteRecursively()
+                    }
+                }
+            }
+            throw t
         }
-        if (!staged.renameTo(live)) {
-            staged.copyRecursively(live, overwrite = true)
-            staged.deleteRecursively()
-        }
-        old.deleteRecursively()
     }
 
     private fun findRelativeDir(relativePath: String): File? {

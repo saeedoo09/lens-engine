@@ -1,0 +1,302 @@
+Lens Engine Trainer — Source Check: v1.0.1 vs v1.0.0 Review
+=========================================================
+
+Reviewed source: lens-engine-1.0.1.zip, compared with the earlier lens-engine-1.0.0.zip review.
+Review only: no project files were changed and no Gradle/build/download commands were run.
+Line numbers below refer to files inside lens-engine-1.0.1.zip.
+
+--------------------------------------------------------------------
+1. WHAT CHANGED IN 1.0.1
+--------------------------------------------------------------------
+
+Changed source files:
+- MainActivity.kt
+- engine/lens/ProjectInspector.kt
+- engine/processing/ChatProcessorEngine.kt
+- engine/processing/ChatParsers.kt
+- engine/processing/EncodingDetector.kt
+- engine/processing/ProcessingService.kt
+- ui/TrainerStateStore.kt
+- data/TrainerDatabase.kt
+- AndroidManifest.xml
+- res/xml/backup_rules.xml
+- res/xml/data_extraction_rules.xml
+
+New files:
+- engine/train/TrainingCaps.kt
+- test/ReviewFixesTest.kt
+- .github/workflows/release.yml
+
+Not changed (important):
+- StreamingLexBuilder.kt, LexGenBuilder.kt, LexFormat.kt, LexReader, Norm.kt
+- TextProcessor.kt, ChatImporter.kt, SafeZipExtractor.kt
+- TrainerBridge.kt, lens-trainer.html
+- app/build.gradle.kts
+
+Stage 3 is still stubbed: MainActivity.onStartTraining / onRestoreBackup /
+onExportEngine / onTryEngine still only return stage3_* errors
+(MainActivity.kt 296-320); TrainerBridge has no tryPredict/runEval/getDiff;
+the HTML has no Try Engine or diff view.
+
+--------------------------------------------------------------------
+2. STATUS OF PREVIOUS FINDINGS
+--------------------------------------------------------------------
+
+P1 — Failed lexicon build preserves working engine: MOSTLY FIXED [OK with residuals]
+- importProjectZip now throws InvalidEngineException when report.errors is non-empty
+  and deletes staging dirs in catch: ProjectInspector.kt 179-186, 201-205.
+- switchEdition builds in lex_stage and swaps only after success: 232-268.
+- own_{lang}.txt rows now always appear so missing own files can be added: 447-457.
+- Residual 1: addMissingFile writes straight into live overridesDir before the build;
+  if switchEdition fails/cancels, the new override remains live (ProjectInspector.kt
+  210-226; MainActivity.kt 423-451). The catch reports generic "add_file_failed"
+  rather than lex_build_failed. No size cap on the added file.
+- Residual 2: importProjectZip swaps three directories one after another (184-186)
+  and swapDir renames/deletes/copies non-atomically (503-514). A crash or rename
+  failure mid-swap can leave project, overrides and lexicons mismatched.
+- Residual 3: direct inspect() still builds into its lexOutDir and can leave partial
+  lex files on error (308-324); production paths now use staging, but tests and
+  future Stage 3 callers must not call inspect() on live lex dirs.
+
+P2 — Parse error checkpoint rollback: MOSTLY FIXED [OK with residual]
+- committedMessages/Dups/Words/Pairs/Lines are updated only after a successful
+  flushBatch; catch persists the committed values and rolls back totals
+  (ChatProcessorEngine.kt 112-116, 197-207, 309-325).
+- New test injects a parser error before any batch flush and checks resume processes
+  all 50 lines (ReviewFixesTest.kt 83-140).
+- Residual: test only covers failure before the first 2,000-message flush. Also the
+  WhatsApp parser reports the next header line as the cursor for the previous message
+  (ChatParsers.kt 92-115). At every batch boundary, processedLines points at the next
+  message's header; after cancel/error resume, skipLines skips that header and the
+  message starting there is lost. Line-based JSON/TXT parsers do not have this bug.
+
+P3 — Stage 3 trained-data contract: NOT FIXED / NOT STARTED [FAIL]
+- No training, export, backup, restore, eval or Try Engine code was added.
+- The written prompt still requires loading trained_{lang}.tsv into `learned`
+  (lens-ai-studio-prompt line 34), which the earlier review flagged: save() would
+  write trained words into the user's learned file and n-grams would have no consumer.
+- This design decision must be approved/changed before Stage 3 coding begins.
+
+P4 — Cancel/concurrent-processing races: PARTIALLY FIXED [PARTIAL]
+- Cancel during chat import no longer auto-starts processing
+  (MainActivity.kt 477-486); remove/clear are blocked while status.active is true
+  (237-240, 270-274).
+- ProcessingService now increments runGeneration, cancels/joins the previous job and
+  runs serially (99-111); old jobs do not update status or stop the service when
+  superseded (147-169).
+- Residual 1: status is set active only inside runWork (line 126), after the service
+  launch; there is still a window where remove/clear pass the status check before the
+  service marks itself active.
+- Residual 2: old runWork checks generation, then calls stopForeground/stopSelf in its
+  finally (165-169). A new ACTION_START arriving between the check and stopSelf can be
+  stopped by the old job; stopSelf should be tied to a startId/generation atomically.
+- No tests for these service races; ReviewFixesTest has none.
+
+P5 — Backup of chats/database: FIXED [OK]
+- AndroidManifest allowBackup=false (line 9).
+- backup_rules.xml and data_extraction_rules.xml exclude file, database, sharedpref
+  and external domains for cloud backup and device transfer.
+- Test checks FLAG_ALLOW_BACKUP is cleared (ReviewFixesTest.kt 143-147).
+
+P6 — Preview vs target caps: PARTIALLY FIXED [PARTIAL — needs approval]
+- Preview now uses TrainingCaps.MAX_BIGRAMS / MAX_TRIGRAMS / MAX_TRAINED_WORDS /
+  MIN_WORD_COUNT (MainActivity.kt 549-577).
+- sampleEligibleWords now orders by count DESC, word ASC and limits to 10,000
+  (TrainerDatabase.kt 154-156); test verifies ordering (ReviewFixesTest 150-166).
+- BUT TrainingCaps sets MAX_BIGRAMS=30,000 and MAX_TRIGRAMS=20,000 (TrainingCaps.kt
+  14-15), while the written prompt says at most 100,000 bigrams / 50,000 trigrams
+  (prompt line 38), and the earlier review/plan interpreted those as export targets.
+  Also TrainingCaps adds undocumented "scaled" values: words 2..4x, n-grams 1..12x
+  (lines 10-17) that do not appear in the prompt. Confirm the approved numbers and
+  whether counts are scaled before Stage 3 writes export logic.
+
+P7 — UTF-16 BOM / short Windows-1256: MOSTLY FIXED [OK with minor residual]
+- New openBomStrippedReader strips a leading U+FEFF for parser selection, Telegram
+  JSON and Generic JSON readers (ChatParsers.kt 142, 206, 221, 362-373).
+- EncodingDetector now detects short Windows-1256 Arabic samples (EncodingDetector.kt
+  53-72); test covers UTF-16LE Telegram and short Arabic detection
+  (ReviewFixesTest.kt 169-183).
+- Residual: JSONL fallback uses a raw reader (ChatParsers.kt 249), so a BOM on the
+  first line of a JSONL file may drop the first message. PlainTxt and WhatsApp readers
+  also read raw, but TextProcessor removes U+FEFF and the WhatsApp header regex allows
+  it. No test for UTF-16BE/Generic JSON/JSONL.
+
+P8 — TrainerStateStore lost updates: FIXED [OK]
+- saveInspection, updateProcessingSummary and buildStateJson now synchronize on the
+  store instance around load-modify-save (TrainerStateStore.kt 118-134, 153-213,
+  216-223). Options/lang/theme are stored in separate preference keys.
+
+P9 — Streaming builder memory/parity gaps: UNCHANGED [PARTIAL]
+- StreamingLexBuilder.kt was not changed. prefixCounts still builds an in-memory map
+  (lines 290-437); no new streaming parity tests beyond existing ones.
+
+Stage 3 items (expected missing): [FAIL]
+- Training, dry run, backup/restore, export ZIP, Dictionary patcher, evaluation, diff
+  viewer, Try Engine UI, tryPredict/runEval/getDiff bridge methods, splash screen:
+  none implemented.
+- Launcher adaptive/monochrome icon and edge-to-edge already existed and are unchanged.
+
+--------------------------------------------------------------------
+3. NEW OBSERVATIONS IN 1.0.1
+--------------------------------------------------------------------
+
+R1 — HIGH — No approved Stage 3 data contract yet
+Where: prompt lines 31-38; MainActivity.kt 296-320; TrainerBridge.kt; lens-trainer.html.
+Scenario: Starting Stage 3 from the written prompt loads trained words into learned
+and exports only seed/trained TSV + one Dictionary.kt hunk. Trained n-grams would still
+have no prediction consumer, and save() could persist trained words into the user's
+own learned file.
+Fix: Before coding Stage 3, approve a design with a separate trained store (not
+learned), explicit prediction scoring for trained words/bigrams/trigrams, defined
+TSV schemas, idempotent Dictionary patch hunks and a backup/restore contract.
+
+R2 — MEDIUM-HIGH — TrainingCaps values and scaling need confirmation
+Where: TrainingCaps.kt 8-17; prompt line 38; MainActivity.kt 549-577.
+Scenario: Export uses 30,000/20,000 caps instead of the written 100,000/50,000, and
+"scaled" constants (words x2..4, n-grams x1..12) suggest multiplied counts that the
+prompt never asks for.
+Impact: Exported seed_{lang}.tsv counts and size may differ from what the user
+approved; preview and export will agree with each other but not necessarily the spec.
+Fix: Confirm exact caps and whether count scaling is intended; update the prompt/plan
+or TrainingCaps to match one approved source.
+
+R3 — MEDIUM-HIGH — WhatsApp resume boundary can drop one message
+Where: ChatParsers.kt 90-115; ChatProcessorEngine.kt 197-207, 229-232, 289-292, 309-325.
+Scenario: The 2,000th emitted WhatsApp message gets cursorLine = line number of the
+next message's header. processedLines is persisted as that header line. On cancel or
+error resume, skipLines skips that header; the parser starts with an empty current
+buffer and ignores its continuation lines, so that message is lost.
+Impact: Repeatable one-message loss per resume boundary on WhatsApp TXT files; test
+does not cover post-flush resume.
+Fix: Store the last line consumed for the emitted message (header + continuations)
+or define cursor as "next line to read" and set it at the header before emit; add a
+2,050-line WhatsApp cancel/resume test.
+
+R4 — MEDIUM — addMissingFile failure leaves live override and can poison later builds
+Where: ProjectInspector.kt 210-226, 232-268; MainActivity.kt 416-453.
+Scenario: User adds a bad/huge own_ar.txt or seed file; it is copied into live
+overridesDir. switchEdition fails or is canceled, so the old lexicon remains, but the
+new override stays and is used by every later edition switch/import. No byte limit.
+Impact: Later rebuilds fail or change behavior even though the UI reported add failed.
+Fix: Stage added override into a staging overrides dir, validate build, swap overrides
+with lexicons only on success; enforce a size cap; report lex_build_failed when the
+build fails.
+
+R5 — MEDIUM — ProcessingService stop/start and status-check races
+Where: ProcessingService.kt 99-111, 126, 165-169; MainActivity.kt 237-240, 270-274.
+Scenario: New start arrives as old job exits between generation check and stopSelf;
+old job stops the service and the new job is killed. Also remove/clear can pass the
+active check before runWork sets status active.
+Impact: New processing silently dies or a delete races the service. Less likely than
+the old bug but still possible.
+Fix: Use stopSelf(startId) with command generation checked on main thread, set status
+active synchronously when START is accepted (and inactive on rejection), and add
+service race tests/manual checks.
+
+R6 — LOW-MEDIUM — New release workflow publishes debug APKs with rotating key
+Where: .github/workflows/release.yml 49-66, 82-93; app/build.gradle.kts 19-20, 28-30.
+Scenario: Workflow generates a fresh debug.keystore on every run when no
+debug.keystore/base64 exists (none in ZIP) and builds :app:assembleDebug. versionCode
+is fixed at 1 and versionName at 1.0.
+Impact: Each release APK is debug-signed by a different key and has the same
+versionCode; installing an update over an earlier release fails and debug APKs are
+not production-signed.
+Fix: Use a persistent release keystore (secrets) and signed release build, increment
+versionCode/versionName per tag; or clearly document that the workflow is only a
+test/debug build.
+
+R7 — LOW — Encoding/BOM residual in JSONL and unread raw paths
+Where: ChatParsers.kt 102, 249, 318; tests 169-183.
+Scenario: BOM-prefixed JSONL first line is parsed with raw reader and may fail
+org.json parsing; UTF-16BE/Generic JSON and JSONL not tested.
+Fix: Use openBomStrippedReader for JSONL and plain/WhatsApp too; add fixtures.
+
+R8 — LOW — Unchanged lower-priority items
+- StreamingLexBuilder prefixCounts heap growth and own-word/tie/order parity risks
+  (P9) remain.
+- ChatImporter import is not transactional on mid-batch limit/cancel; partial files
+  remain pending (no auto processing now).
+- Engine import/edition switch and chat import still run in Activity lifecycleScope,
+  not a foreground service; rotation/background can cancel them.
+- removeEmpty=false still behaves like true (TextProcessor.kt 91-94).
+- MainActivity.refreshDatabaseSummary active-lang word comparison still uses
+  lowercase lookup against LexReader; only ordering/caps changed.
+
+--------------------------------------------------------------------
+4. STAGE 3 READINESS
+--------------------------------------------------------------------
+
+Almost ready, but not yet. 1.0.1 resolves the worst 1.0.0 integrity bugs in normal
+paths: failed lexicon build no longer swaps (P1), parse-error catch no longer skips
+unflushed batches (P2, test added), backup is disabled (P5), state writes are
+synchronized (P8), and preview uses one shared caps source plus ordered word sampling.
+P4 is substantially improved but not race-free.
+
+Must fix/confirm before Stage 3 feature work:
+1. R1: approve the Stage 3 trained-data contract (separate trained store, explicit
+   n-gram scoring, TSV schemas, Dictionary patch hunks, backup scope).
+2. R2: confirm final export caps and whether TrainingCaps scaled values are intended.
+3. R3: fix WhatsApp cursor/resume boundary and add a post-flush error/resume test.
+4. R4: stage addMissingFile overrides and add size cap; rollback on failed build.
+5. R5: harden service start/stop race (or accept as documented residual risk with
+   focused tests).
+
+Deferred but should be tested during Stage 3:
+R6 release workflow signing, R7 BOM residuals, R8 builder parity/memory, import
+transactionality, Activity-scoped import lifecycle.
+
+--------------------------------------------------------------------
+5. ORDERED NEXT STEPS
+--------------------------------------------------------------------
+
+Step 1 — Contract and caps decision (no code or minimal constants change)
+- Files: TrainingCaps.kt, plan/prompt docs.
+- Decide 30k/20k vs 100k/50k; decide whether count scaling exists; write the exact
+  trained TSV schemas, evaluation sample format, and Dictionary.kt hunks.
+- Proof: one approved contract referenced by preview, training and export.
+
+Step 2 — Close checkpoint and add-file integrity residuals
+- Files: ChatParsers.kt (WhatsApp cursor), ChatProcessorEngine.kt,
+  ProjectInspector.kt, MainActivity.kt.
+- Changes: cursor = last consumed line or next-line-to-read consistently; stage
+  missing-file override with size cap; error-code lex_build_failed; test error after
+  a committed batch and after cancel at a batch boundary.
+- Proof: new unit tests pass, including 2,050-line WhatsApp resume and failed
+  addMissingFile preserving old override + lexicons.
+
+Step 3 — Harden service lifecycle
+- Files: ProcessingService.kt, MainActivity.kt.
+- Changes: startId/generation-safe stopSelf, status active set before/atomically with
+  accepting START, remove/clear guard covering queued starts; add serialization test
+  or Robolectric service test.
+- Proof: start-during-finish and remove-during-start tests produce no lost start or
+  data race.
+
+Step 4 — Stage 3 implementation (only after steps 1-3)
+- EnginePort/TrainedStore with explicit n-gram scoring; TrainingEngine + dry run +
+  backup/restore; Dictionary patcher + export ZIP; bridge methods; Try Engine UI;
+  splash screen; verify launcher icon/edge-to-edge manually.
+- Proof: fixture Before/After top-3 test, dry-run hash unchanged, export ZIP
+  round-trip, patched Dictionary diff idempotent.
+
+--------------------------------------------------------------------
+6. NOT VERIFIED
+--------------------------------------------------------------------
+
+- Did not run Gradle, Robolectric tests, APK build, or any device/emulator test.
+- Did not execute new ReviewFixesTest; conclusions come from code reading.
+- Did not verify service races or WhatsApp boundary bug at runtime.
+- Did not verify real Android backup/restore behavior or workflow execution.
+- Did not verify UI rendering, haptics, or splash visuals.
+- No real secrets/keys/keystores/passwords found in 1.0.1 ZIP; .env.example remains
+  placeholder only; no values were printed.
+
+--------------------------------------------------------------------
+7. VERDICT
+--------------------------------------------------------------------
+
+FIX A SHORT LIST FIRST, THEN START STAGE 3.
+1.0.1 is a real improvement and resolves most 1.0.0 blockers. Before Stage 3:
+confirm the trained-data contract and caps (R1/R2), fix WhatsApp resume cursor and
+add the post-flush resume test (R3), stage addMissingFile overrides with size cap
+(R4), and harden the service stop/start guard (R5). After those, Stage 3 can begin.

@@ -10,8 +10,11 @@ import com.example.engine.processing.ChatParser
 import com.example.engine.processing.ChatParserRegistry
 import com.example.engine.processing.ChatProcessorEngine
 import com.example.engine.processing.EncodingDetector
+import com.example.engine.processing.GenericJsonParser
+import com.example.engine.processing.ProcessingService
 import com.example.engine.processing.TelegramJsonParser
 import com.example.engine.processing.TextProcessor
+import com.example.engine.processing.WhatsAppTxtParser
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -210,6 +213,191 @@ class ReviewFixesTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `R3 WhatsApp 2050-message cancel and resume at batch boundary drops zero messages`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val chatFile = File(tmp.root, "wa_boundary.txt")
+            val content = buildString {
+                for (i in 1..2050) {
+                    append("12/20/26, 4:15 PM - Ali: unique message number $i hello world\n")
+                    if (i % 500 == 0) append("continuation line $i\n")
+                }
+            }
+            chatFile.writeText(content)
+
+            // Direct parser cursor check: emitted cursor MUST be the previous message's last line, NOT the next header
+            val emitted = ArrayList<Pair<String, Long>>()
+            WhatsAppTxtParser().parse(chatFile, Charsets.UTF_8, 0L, { false }) { msg, cursor ->
+                emitted += msg to cursor
+            }
+            assertEquals(2050, emitted.size)
+            assertEquals(1L, emitted[0].second)
+            assertEquals(2L, emitted[1].second)
+
+            db.dao().insertFile(
+                com.example.data.ImportedFileEntity(
+                    fileName = chatFile.name,
+                    storedPath = chatFile.absolutePath,
+                    sizeBytes = chatFile.length(),
+                    format = "whatsapp_txt",
+                    encoding = "UTF-8",
+                    status = "pending"
+                )
+            )
+
+            // Cancel after first 2,000-message flush commits, then resume to EOF
+            val engine = ChatProcessorEngine(db)
+            var cancelled = false
+            engine.processAll(
+                options = TextProcessor.Options(removeDuplicates = false),
+                isCancelled = { cancelled },
+                onProgress = { _, _, msgs ->
+                    if (msgs >= 2000) cancelled = true
+                }
+            )
+            val mid = db.dao().getAllFiles().single()
+            assertEquals("pending", mid.status)
+            assertEquals(2000, mid.messageCount)
+            assertEquals("Cursor must stop at message 2000's last line (including its continuation)", 2004L, mid.processedLines)
+
+            val finalStats = engine.processAll(TextProcessor.Options(removeDuplicates = false))
+            assertEquals(1, finalStats.filesProcessed)
+            assertEquals(2050, finalStats.messages)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `P2 post-flush parse error preserves committed batch and resumes cleanly`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val chatFile = File(tmp.root, "postflush.crash2")
+            chatFile.writeText((1..2050).joinToString("\n") { "alpha beta gamma delta msg $it" })
+
+            var shouldFail = true
+            val parser = object : ChatParser {
+                override val id = "postflush_crash"
+                override fun canParse(fileName: String, sampleLines: List<String>) = fileName.endsWith(".crash2")
+                override fun parse(
+                    file: File,
+                    charset: Charset,
+                    skipLines: Long,
+                    isCancelled: () -> Boolean,
+                    onMessage: (String, Long) -> Unit
+                ) {
+                    val lines = file.readLines(charset)
+                    for ((idx, line) in lines.withIndex()) {
+                        val ln = (idx + 1).toLong()
+                        if (ln <= skipLines) continue
+                        if (shouldFail && ln == 2020L) throw IllegalStateException("Injected post-flush crash")
+                        onMessage(line, ln)
+                    }
+                }
+            }
+            ChatParserRegistry.register(parser)
+
+            db.dao().insertFile(
+                com.example.data.ImportedFileEntity(
+                    fileName = chatFile.name,
+                    storedPath = chatFile.absolutePath,
+                    sizeBytes = chatFile.length(),
+                    format = "postflush_crash",
+                    encoding = "UTF-8",
+                    status = "pending"
+                )
+            )
+            val engine = ChatProcessorEngine(db)
+            engine.processAll(TextProcessor.Options(removeDuplicates = false))
+
+            val afterError = db.dao().getAllFiles().single()
+            assertEquals("error", afterError.status)
+            assertEquals(2000L, afterError.processedLines)
+            assertEquals(2000, afterError.messageCount)
+
+            shouldFail = false
+            val stats = engine.processAll(TextProcessor.Options(removeDuplicates = false))
+            assertEquals(1, stats.filesProcessed)
+            assertEquals(2050, stats.messages)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `R4 failed addMissingFileAndRebuild leaves live overrides and lexicons untouched`() {
+        val overridesDir = tmp.newFolder("r4_ovr")
+        val inspector = ProjectInspector(
+            projectDir = tmp.newFolder("r4_proj"),
+            overridesDir = overridesDir,
+            lexOutDir = tmp.newFolder("r4_lex"),
+            workDir = tmp.newFolder("r4_work")
+        )
+        val goodZip = buildZip(
+            "Glass/Dictionary.kt" to "class Dictionary".toByteArray(),
+            "Glass/tools/lexicon/data/dict_en.tsv" to "hello\t200\tA\nworld\t150\tA\n".toByteArray()
+        )
+        inspector.importProjectZip(ByteArrayInputStream(goodZip), "good.zip")
+
+        // Seed a known good live override file
+        inspector.addMissingFile("own_en.txt", ByteArrayInputStream("customword\n".toByteArray()))
+        val badAr = (0x0100..0x0220).map { it.toChar() }.joinToString("") + "\t100\tA\n"
+        try {
+            inspector.addMissingFileAndRebuild(
+                exactName = "dict_ar.tsv",
+                input = ByteArrayInputStream(badAr.toByteArray()),
+                projectName = "good.zip",
+                preferredEdition = "v2"
+            )
+            fail("Expected InvalidEngineException on bad override")
+        } catch (e: ProjectInspector.InvalidEngineException) {
+            assertEquals("lex_build_failed", e.errorCode)
+        }
+
+        // Bad dict_ar.tsv MUST NOT be persisted in live overridesDir
+        assertFalse(File(overridesDir, "dict_ar.tsv").exists())
+        assertTrue(File(overridesDir, "own_en.txt").exists())
+
+        // Previous good English lexicon MUST still be intact and rebuildable cleanly
+        val after = inspector.switchEdition("good.zip", "v2")
+        assertEquals(1, after.builtLexicons.size)
+        assertEquals(3, after.builtLexicons.single().wordCount) // hello, world, customword
+    }
+
+    @Test
+    fun `R5 ProcessingService marks busy synchronously on start`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ProcessingService.start(ctx, resetFirst = false)
+        assertTrue("ProcessingService.isBusy() must be true immediately after start()", ProcessingService.isBusy())
+        ProcessingService.cancel()
+    }
+
+    @Test
+    fun `R7 strips BOM for UTF-16BE generic JSON and UTF-8 BOM JSONL`() {
+        val json = """[{"text":"First BE"},{"text":"Second BE"}]"""
+        val beBytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + json.toByteArray(Charsets.UTF_16BE)
+        val beFile = File(tmp.root, "be_generic.json").apply { writeBytes(beBytes) }
+        val beCs = EncodingDetector.detect(beFile)
+        assertEquals(Charsets.UTF_16BE, beCs)
+        val beOut = ArrayList<String>()
+        GenericJsonParser().parse(beFile, beCs, 0L, { false }) { msg, _ -> beOut += msg }
+        assertEquals(listOf("First BE", "Second BE"), beOut)
+
+        val jsonl = "\uFEFF{\"text\":\"First JSONL\"}\n{\"text\":\"Second JSONL\"}\n"
+        val jsonlFile = File(tmp.root, "bom.json").apply { writeText(jsonl, Charsets.UTF_8) }
+        val jsonlCs = EncodingDetector.detect(jsonlFile)
+        val jsonlOut = ArrayList<String>()
+        GenericJsonParser().parse(jsonlFile, jsonlCs, 0L, { false }) { msg, _ -> jsonlOut += msg }
+        assertEquals(listOf("First JSONL", "Second JSONL"), jsonlOut)
     }
 
     private fun buildZip(vararg entries: Pair<String, ByteArray>): ByteArray {

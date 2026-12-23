@@ -288,6 +288,17 @@ class ChatProcessorEngine(
 
                     if (isCancelled()) {
                         flushBatch("pending")
+                        dao.updateFileProgress(
+                            id = fileEntity.id,
+                            status = "pending",
+                            messages = fMessages,
+                            dups = fDups,
+                            words = fWords,
+                            pairs = fPairs,
+                            lines = fLines,
+                            encoding = charset.name(),
+                            errorCode = null
+                        )
                         break
                     }
 

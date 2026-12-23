@@ -18,12 +18,14 @@ import com.example.ui.TrainerStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -52,16 +54,29 @@ class ProcessingService : Service() {
         val status: StateFlow<LiveStatus> = _status
         private val cancelFlag = AtomicBoolean(false)
         private val runGeneration = AtomicInteger(0)
+        private val pendingStarts = AtomicInteger(0)
+
+        fun isBusy(): Boolean = _status.value.active || pendingStarts.get() > 0
 
         fun start(context: Context, resetFirst: Boolean = false) {
             val intent = Intent(context, ProcessingService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESET, resetFirst)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            pendingStarts.incrementAndGet()
+            _status.value = LiveStatus(active = true, pct = 0, stage = "processing_chats")
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (t: Throwable) {
+                val remaining = pendingStarts.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                if (remaining == 0 && _status.value.pct == 0) {
+                    _status.value = LiveStatus(active = false, pct = 0, stage = "error")
+                }
+                throw t
             }
         }
 
@@ -98,6 +113,8 @@ class ProcessingService : Service() {
                 }
                 val previous = job
                 val myGen = runGeneration.incrementAndGet()
+                pendingStarts.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+                _status.value = LiveStatus(active = true, pct = 1, stage = "processing_chats")
                 // Signal any active job to stop so this new command (especially reset) runs serially
                 if (previous?.isActive == true) {
                     cancelFlag.set(true)
@@ -107,14 +124,14 @@ class ProcessingService : Service() {
                     // Only proceed if a newer command hasn't already superseded this one
                     if (runGeneration.get() != myGen) return@launch
                     cancelFlag.set(false)
-                    runWork(resetFirst, lang, myGen)
+                    runWork(resetFirst, lang, myGen, startId)
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runWork(resetFirst: Boolean, lang: String, myGen: Int) {
+    private suspend fun runWork(resetFirst: Boolean, lang: String, myGen: Int, startId: Int) {
         val store = TrainerStateStore(this)
         val options = TextProcessor.Options(
             cleanText = store.getOption("cleanText", true),
@@ -163,9 +180,12 @@ class ProcessingService : Service() {
                 )
             }
         } finally {
-            if (runGeneration.get() == myGen) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            // Execute stop check on Main thread (same thread as onStartCommand) and tie stopSelf to startId
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                if (runGeneration.get() == myGen && pendingStarts.get() == 0) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf(startId)
+                }
             }
         }
     }

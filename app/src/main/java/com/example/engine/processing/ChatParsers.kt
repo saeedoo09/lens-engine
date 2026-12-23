@@ -39,7 +39,7 @@ object ChatParserRegistry {
 
     fun selectParser(file: File, charset: Charset): ChatParser {
         val sample = ArrayList<String>(12)
-        BufferedReader(openBomStrippedReader(file, charset, 8192), 8192).use { r ->
+        openBomStrippedReader(file, charset, 8192).use { r ->
             repeat(12) {
                 val line = r.readLine() ?: return@use
                 sample += line
@@ -88,6 +88,7 @@ class WhatsAppTxtParser : ChatParser {
         onMessage: (String, Long) -> Unit
     ) {
         var lineNo = 0L
+        var lastConsumedLine = 0L
         val current = StringBuilder()
         fun emit() {
             if (current.isEmpty()) return
@@ -95,11 +96,11 @@ class WhatsAppTxtParser : ChatParser {
             current.setLength(0)
             val low = msg.lowercase().replace("\u200E", "").replace("\u200F", "").trim()
             if (msg.isNotEmpty() && systemNoise.none { low.contains(it) }) {
-                onMessage(msg, lineNo)
+                onMessage(msg, lastConsumedLine)
             }
         }
 
-        BufferedReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 32 * 1024), charset), 32 * 1024).use { r ->
+        openBomStrippedReader(file, charset, 32 * 1024).use { r ->
             while (true) {
                 if (isCancelled()) return
                 val line = r.readLine() ?: break
@@ -112,9 +113,11 @@ class WhatsAppTxtParser : ChatParser {
                     val colonIdx = body.indexOf(": ")
                     if (colonIdx >= 0) {
                         current.append(body.substring(colonIdx + 2))
+                        lastConsumedLine = lineNo
                     }
                 } else if (current.isNotEmpty()) {
                     current.append('\n').append(line)
+                    lastConsumedLine = lineNo
                 }
             }
             emit()
@@ -246,7 +249,7 @@ class GenericJsonParser : ChatParser {
         if (!parsedRoot && !isCancelled()) {
             // JSONL (one JSON object per line)
             var lineNo = 0L
-            BufferedReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 32 * 1024), charset), 32 * 1024).use { r ->
+            openBomStrippedReader(file, charset, 32 * 1024).use { r ->
                 while (!isCancelled()) {
                     val line = r.readLine() ?: break
                     lineNo++
@@ -315,7 +318,7 @@ class PlainTxtParser : ChatParser {
     ) {
         val prefixRegex = Regex("""^(?:\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?\s*[-:]?\s*)?(?:[^:\n]{1,30}:\s+)?""")
         var lineNo = 0L
-        BufferedReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 32 * 1024), charset), 32 * 1024).use { r ->
+        openBomStrippedReader(file, charset, 32 * 1024).use { r ->
             while (!isCancelled()) {
                 val line = r.readLine() ?: break
                 lineNo++
@@ -359,7 +362,7 @@ private fun readFlexibleText(reader: JsonReader): String? = when (reader.peek())
     }
 }
 
-private fun openBomStrippedReader(file: File, charset: Charset, bufferSize: Int): java.io.Reader {
+private fun openBomStrippedReader(file: File, charset: Charset, bufferSize: Int): BufferedReader {
     val buffered = BufferedReader(
         InputStreamReader(BufferedInputStream(FileInputStream(file), bufferSize), charset),
         bufferSize
