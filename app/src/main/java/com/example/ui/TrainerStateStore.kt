@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.ImportedFileEntity
 import com.example.data.TrainingHistoryEntity
 import com.example.engine.lens.ProjectInspector
+import com.example.engine.processing.ChatImporter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -134,6 +135,22 @@ class TrainerStateStore(context: Context) {
         }
     }
 
+    fun saveImportReport(skippedFiles: List<ChatImporter.SkippedFile>) {
+        synchronized(this) {
+            val state = loadRawState()
+            val skippedJson = JSONArray().apply {
+                for (s in skippedFiles) {
+                    put(JSONObject().apply {
+                        put("name", s.fileName)
+                        put("reason", s.reason)
+                    })
+                }
+            }
+            state.put("skippedFiles", skippedJson)
+            saveRawState(state)
+        }
+    }
+
     fun updateProcessingSummary(
         files: List<ImportedFileEntity>,
         messages: Int,
@@ -164,6 +181,7 @@ class TrainerStateStore(context: Context) {
                         put("messages", f.messageCount)
                         put("duplicates", f.duplicateCount)
                         put("words", f.wordCount)
+                        put("errorCode", f.errorCode ?: "")
                     })
                 }
             }

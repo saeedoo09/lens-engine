@@ -20,10 +20,17 @@ class ChatImporter(
 ) {
     class ImportValidationException(val code: String, message: String) : IOException(message)
 
+    data class SkippedFile(
+        val fileName: String,
+        val reason: String
+    )
+
     data class ImportSummary(
         val addedFiles: List<ImportedFileEntity>,
-        val skippedInvalid: Int
-    )
+        val skippedFiles: List<SkippedFile>
+    ) {
+        val skippedInvalid: Int get() = skippedFiles.size
+    }
 
     companion object {
         private val ALLOWED_EXTENSIONS = setOf("txt", "json", "zip")
@@ -39,7 +46,7 @@ class ChatImporter(
         var currentCount = existing.size
         var currentBytes = existing.sumOf { it.sizeBytes }
         val added = ArrayList<ImportedFileEntity>()
-        var skipped = 0
+        val skipped = ArrayList<SkippedFile>()
 
         for ((rawIndex, item) in items.withIndex()) {
             if (isCancelled()) break
@@ -47,13 +54,16 @@ class ChatImporter(
             val safeBaseName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "chat_$rawIndex" }
             val ext = safeBaseName.substringAfterLast('.', "").lowercase()
             if (ext !in ALLOWED_EXTENSIONS) {
-                skipped++
+                skipped += SkippedFile(safeBaseName, "unsupported_extension")
                 continue
             }
 
             onProgress?.invoke(((rawIndex.toFloat() / maxOf(items.size, 1)) * 100f).toInt(), safeBaseName)
 
-            val stream = opener() ?: run { skipped++; continue }
+            val stream = opener() ?: run {
+                skipped += SkippedFile(safeBaseName, "open_failed")
+                continue
+            }
             stream.use { rawIn ->
                 val bis = BufferedInputStream(rawIn, 64 * 1024)
                 if (ext == "zip") {
@@ -67,7 +77,7 @@ class ChatImporter(
                     }
                     bis.reset()
                     if (!ProjectInspector.hasZipMagic(hdr, read)) {
-                        skipped++
+                        skipped += SkippedFile(safeBaseName, "invalid_zip")
                         return@use
                     }
 
@@ -92,7 +102,7 @@ class ChatImporter(
                             val innerExt = extracted.extension.lowercase()
                             if (innerExt != "txt" && innerExt != "json") {
                                 extracted.delete()
-                                skipped++
+                                skipped += SkippedFile("$safeBaseName/${extracted.name}", "unsupported_zip_entry")
                                 continue
                             }
                             if (currentCount >= SafeZipExtractor.CHAT_MAX_FILES) {
@@ -108,6 +118,11 @@ class ChatImporter(
                                 extracted.delete()
                             }
                             val entity = registerFile(dest, extracted.name, innerExt)
+                            if (entity == null) {
+                                dest.delete()
+                                skipped += SkippedFile("$safeBaseName/${extracted.name}", "unsupported_json_layout")
+                                continue
+                            }
                             added += entity
                             currentCount++
                             currentBytes += size
@@ -137,10 +152,15 @@ class ChatImporter(
                         }
                         if (written == 0L) {
                             dest.delete()
-                            skipped++
+                            skipped += SkippedFile(safeBaseName, "empty_file")
                             return@use
                         }
                         val entity = registerFile(dest, safeBaseName, ext)
+                        if (entity == null) {
+                            dest.delete()
+                            skipped += SkippedFile(safeBaseName, "unsupported_json_layout")
+                            return@use
+                        }
                         added += entity
                         currentCount++
                         currentBytes += written
@@ -154,9 +174,10 @@ class ChatImporter(
         return ImportSummary(added, skipped)
     }
 
-    private suspend fun registerFile(dest: File, displayName: String, ext: String): ImportedFileEntity {
+    private suspend fun registerFile(dest: File, displayName: String, ext: String): ImportedFileEntity? {
         val charset = EncodingDetector.detect(dest)
         val parser = ChatParserRegistry.selectParser(dest, charset)
+        if (parser is UnknownJsonParser) return null
         val entity = ImportedFileEntity(
             fileName = displayName,
             storedPath = dest.absolutePath,

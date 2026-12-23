@@ -717,6 +717,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                         onProgress = { pct, detail -> pushWork(true, pct, "importing_chats", detail) }
                     )
                 }
+                stateStore.saveImportReport(summary.skippedFiles)
                 refreshDatabaseSummary()
                 if (workCancelled.get()) {
                     pushWork(false, 0, "cancelled", "")

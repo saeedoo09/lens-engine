@@ -124,7 +124,7 @@ class ChatProcessorEngine(
                 val holdoutBatch = ArrayList<HoldoutRow>(256)
                 var batchMsgCount = 0
 
-                fun flushBatch(newStatus: String) {
+                fun flushBatch(newStatus: String, errorCode: String? = null) {
                     if (wordsBatch.isEmpty() && bigramsBatch.isEmpty() && trigramsBatch.isEmpty() &&
                         seenBatch.isEmpty() && holdoutBatch.isEmpty()
                     ) {
@@ -188,7 +188,7 @@ class ChatProcessorEngine(
                     // Persist checkpoint after every flushed batch
                     val updateStmt = sqLiteDb.compileStatement(
                         "UPDATE imported_files SET status = ?, messageCount = ?, duplicateCount = ?, " +
-                            "wordCount = ?, pairCount = ?, processedLines = ?, encoding = ?, errorCode = NULL WHERE id = ?"
+                            "wordCount = ?, pairCount = ?, processedLines = ?, encoding = ?, errorCode = ? WHERE id = ?"
                     )
                     updateStmt.use { s ->
                         s.bindString(1, newStatus)
@@ -198,7 +198,8 @@ class ChatProcessorEngine(
                         s.bindLong(5, fPairs.toLong())
                         s.bindLong(6, fLines)
                         s.bindString(7, charset.name())
-                        s.bindLong(8, fileEntity.id)
+                        if (errorCode == null) s.bindNull(8) else s.bindString(8, errorCode)
+                        s.bindLong(9, fileEntity.id)
                         s.executeUpdateDelete()
                     }
 
@@ -306,7 +307,8 @@ class ChatProcessorEngine(
                         break
                     }
 
-                    flushBatch("done")
+                    val finalErrorCode = if (fMessages == 0) "zero_messages" else null
+                    flushBatch("done", finalErrorCode)
                     dao.updateFileProgress(
                         id = fileEntity.id,
                         status = "done",
@@ -316,7 +318,7 @@ class ChatProcessorEngine(
                         pairs = fPairs,
                         lines = fLines,
                         encoding = charset.name(),
-                        errorCode = null
+                        errorCode = finalErrorCode
                     )
                     filesDone++
                     val pct = ((filesDone.toFloat() / maxOf(files.size, 1)) * 100f).toInt().coerceIn(0, 100)

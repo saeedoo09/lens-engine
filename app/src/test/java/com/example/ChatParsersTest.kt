@@ -84,14 +84,14 @@ class ChatParsersTest {
     }
 
     @Test
-    fun `parses plain txt stripping optional timestamp and sender prefix`() {
+    fun `parses plain txt stripping sender prefix only when file clearly has sender names`() {
         val f = File(tmp.root, "notes.txt").apply {
-            writeText("2026-12-20 12:30 - Ali: صباح الخير\nJust a normal sentence\n")
+            writeText("Ali: صباح الخير\nSara: Just a normal sentence\nAli: كيف الحال؟\n")
         }
         val parser = ChatParserRegistry.selectParser(f, Charsets.UTF_8)
         assertTrue(parser is PlainTxtParser)
         val out = ArrayList<String>()
         parser.parse(f, Charsets.UTF_8, 0L, { false }) { msg, _ -> out += msg }
-        assertEquals(listOf("صباح الخير", "Just a normal sentence"), out)
+        assertEquals(listOf("صباح الخير", "Just a normal sentence", "كيف الحال؟"), out)
     }
 }
