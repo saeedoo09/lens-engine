@@ -151,8 +151,8 @@ interface TrainerDao {
     @Query("SELECT DISTINCT lang FROM word_counts ORDER BY lang ASC")
     suspend fun activeLangs(): List<String>
 
-    @Query("SELECT word FROM word_counts WHERE lang = :lang AND count >= 5 LIMIT 10000")
-    suspend fun sampleEligibleWords(lang: String): List<String>
+    @Query("SELECT word FROM word_counts WHERE lang = :lang AND count >= :minCount ORDER BY count DESC, word ASC LIMIT :limit")
+    suspend fun sampleEligibleWords(lang: String, minCount: Int = 5, limit: Int = 10_000): List<String>
 
     @Query("SELECT COUNT(*) FROM holdout_samples")
     suspend fun countHoldout(): Int

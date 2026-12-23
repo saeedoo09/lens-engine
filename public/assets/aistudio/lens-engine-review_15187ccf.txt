@@ -1,0 +1,303 @@
+Lens Engine Trainer — Stage 1 & Stage 2 Source Review
+====================================================
+
+Reviewed source: lens-engine-1.0.0.zip (line numbers refer to files inside the ZIP).
+Review only: no project files were changed and no build, Gradle, or download commands were run.
+
+--------------------------------------------------------------------
+1. PROJECT MAP AND MAIN FLOW
+--------------------------------------------------------------------
+
+Entry point: AndroidManifest.xml -> .MainActivity -> full-screen WebView loading assets/lens-trainer.html. JavaScript talks to Kotlin through TrainerBridge (window.Android).
+
+Main flow:
+- MainActivity
+  - WebView + lens-trainer.html + TrainerBridge + TrainerStateStore
+  - ProjectInspector
+    - SafeZipExtractor (staged extraction)
+    - ProjectInspector.inspect (files, editions, seeds, packs)
+    - LexGenBuilder -> StreamingLexBuilder -> lex_ar.bin / lex_en.bin
+      (or LexPack.unpack for prebuilt .pack)
+  - ChatImporter -> filesDir/imported_chats + Room imported_files
+  - ProcessingService (foreground dataSync)
+    - ChatProcessorEngine -> ChatParsers -> TextProcessor -> Room counts/holdout
+  - Stage 3 callbacks: not implemented (return "stage3_*" errors)
+
+Storage: Room DB lens_trainer.db with imported_files, word_counts, bigram_counts, trigram_counts, seen_messages, holdout_samples, training_history. Lexicons live in noBackupFilesDir/lex/. UI state and options are in SharedPreferences through TrainerStateStore.
+
+Actual state: Stage 1 and Stage 2 are mostly built. Training, backup, restore, export, evaluation, diff generation, and the Try Engine view do not exist yet.
+
+--------------------------------------------------------------------
+2. PLAN MATCH
+--------------------------------------------------------------------
+
+STAGE 1 — ENGINE INSPECTION AND LEXICON BUILD
+
+[OK] Safe project ZIP extraction: 1 GB / 20,000 files, zip-slip blocking, byte streaming
+Evidence: SafeZipExtractor.extract lines 41-150; canonical path check 66-80; actual byte counting 104-131; staging in ProjectInspector.importProjectZip 108-142. Ratio check depends on ZIP header metadata and has no dedicated test, but hard caps exist.
+
+[OK] Exact file lookup: required Kotlin files, seed files, lexicon data, packs, overrides
+Evidence: ProjectInspector.REQUIRED_KOTLIN_FILES 53-63; collectByName 445-458; findRelativeDir 473-483; LexGenBuilder.findSource 30-33. Works for normal one-folder GitHub ZIPs. Duplicate basenames and deeper nesting are not handled.
+
+[OK] Edition precedence: tools/lexicon/data -> selected public/v2 -> overrides; default v2
+Evidence: ProjectInspector.inspect 233-256; edition buttons in lens-trainer.html line 86.
+
+[OK] On-device LexGen.kt behavior: withOwn, tier A/B, .tsv.gz priority, override order, pack fallback, GLX1 output
+Evidence: LexGenBuilder.withOwn 38-60; StreamingLexBuilder.build 33-729; LexPack and LexReader port in LexFormat.kt. Minor parity risks: SQLite ORDER BY norm differs from UTF-16 order for supplementary Unicode; prefixCounts is a growing heap map (lines 290, 333-337).
+
+[FAIL] Failed lexicon build preserves previous good engine
+Evidence: inspect() catches buildAll exceptions and returns errors with an empty built list (263-280), but importProjectZip() still swaps staging dirs into live storage (180-183). onSelectEdition() also builds straight into the live lexicon directory (MainActivity 187-220).
+
+[PARTIAL] Manual add of any missing engine file, including own_{lang}.txt
+Evidence: addMissingFile works for files that have a row (ProjectInspector 207-223, HTML line 88). But own_{lang}.txt is only listed when it already exists (ProjectInspector 405-413), so a missing own_ar.txt cannot be selected.
+
+[PARTIAL] Stage 1 tests: slip/bomb, lookup, withOwn, roundtrip, Norm parity
+Evidence: Tests exist in SafeZipExtractorTest, ProjectInspectorTest, LexGenBuilderTest, NormTest. Missing: failed-lexicon-build preserves state, actual compression-ratio zip bomb, streaming-vs-reference parity for tricky Unicode/own cases. Tests were not run.
+
+STAGE 2 — CHAT IMPORT AND STREAMING PROCESSING
+
+[OK] SAF multi-file picker
+Evidence: MainActivity 78-82, 223-233; HTML pickChats line 101.
+
+[OK] 200 files / 100 MB cap for files and chat ZIPs
+Evidence: ChatImporter 74-104, 119-134; SafeZipExtractor 18-19. Limits work, but partial imports are not transactional.
+
+[OK] Encoding detection: UTF-8, UTF-16 BOM, Windows-1256
+Evidence: EncodingDetector 26-62; EncodingDetectorTest. Caveat: BOM is not stripped before JSON parsing; short Windows-1256 files can fall back to ISO-8859-1.
+
+[OK] Extensible parsers: WhatsApp TXT, Telegram JSON, generic JSON arrays/JSONL/plain TXT
+Evidence: ChatParsers.kt; registry 28-50; tests in ChatParsersTest.
+
+[OK] Cleaning/filtering: URLs, emails, phones, digits, control chars, >40 chars
+Evidence: TextProcessor.cleanMessage 37-53, isValidWord 69-79, tests in TextProcessorTest. Note: removeEmpty=false behaves the same as true (lines 93-94).
+
+[OK] Diacritics option
+Evidence: TextProcessor.process / tokenizeSegment 107, 148-150; test verifies target keeps diacritics while context is normalized.
+
+[OK] Arabic/English language detection
+Evidence: TextProcessor.detectLang 56-67.
+
+[OK] Deduplication
+Evidence: ChatProcessorEngine 222-229, seen_messages; tested.
+
+[PARTIAL] Deterministic 5% holdout
+Evidence: TextProcessor 97-99 and ChatProcessorEngine 234-252 keep holdout out of counts. But only the first bigram and first trigram of each held-out message are stored, which biases evaluation toward sentence starts; the full held-out slice is not retained.
+
+[OK] Room batch aggregation
+Evidence: Schema and WAL in TrainerDatabase; 2,000-message batches in ChatProcessorEngine.
+
+[OK] Foreground dataSync service, progress notification, Cancel
+Evidence: ProcessingService and manifest 29-32. Concurrency bugs exist (see P4).
+
+[PARTIAL] Resume checkpoints
+Evidence: processedLines is saved after each batch; cancellation resume is tested. Parse-error path advances the checkpoint past unflushed batches (P2), and there is no automatic resume after app restart.
+
+[PARTIAL] Stage 2 tests
+Evidence: Parser, encoding, cleaning, dedup, holdout and cancel-resume tests exist. Stress test is 50,000 messages, not 100,000+; no test for error-resume, concurrent reset, or import cancellation. Tests were not run.
+
+[OK] Persisted switches and haptics wiring
+Evidence: TrainerBridge setOption line 47; TrainerStateStore options 64-74; HTML setOpt line 56 and haptic call line 151.
+
+STAGE 3 STATUS (EXPECTED TO BE MISSING)
+
+[FAIL] Training, backup/restore, export, Try Engine, evaluation, diff
+Evidence: MainActivity 287-312 only sends stage3_training, stage3_backup, stage3_export, stage3_try errors.
+
+[FAIL] Bridge methods tryPredict, runEval, getDiff
+Evidence: Not present in TrainerBridge; only tryEngine exists (line 46).
+
+[FAIL] Dedicated Try Engine view / diff viewer / evaluation UI
+Evidence: HTML line 128 has buttons only; no view or bridge methods.
+
+[OK] Launcher icon and edge-to-edge
+Evidence: Adaptive/monochrome icon resources exist; enableEdgeToEdge() at MainActivity line 96.
+
+[FAIL] Native splash screen
+Evidence: Theme uses only windowBackground; no splash implementation or dependency.
+
+--------------------------------------------------------------------
+3. PROBLEMS RANKED BY SEVERITY
+--------------------------------------------------------------------
+
+P1 — CRITICAL — Failed lexicon build still replaces a working engine
+Where: ProjectInspector.inspect 263-280; ProjectInspector.importProjectZip 180-197; MainActivity.onSelectEdition 187-220; handleEngineZip 378-383.
+
+Scenario: Import a project ZIP where Arabic builds but English fails (corrupt dict_en.tsv.gz, >255 distinct characters, malformed .pack, etc.). inspect() catches the exception and returns errors, not a failure. importProjectZip() still swaps staging directories into live storage. Partial lexicon files from the first language can remain. Switching edition has the same problem because it builds directly in the live lexicon directory.
+
+Impact: The user sees "could not build lexicon", but the previous good project and lexicons are already gone partly or fully. Stage 3 training/evaluation would use an inconsistent engine.
+
+Suggested fix (not executed): Do not swap on any report.errors; clear staged files and keep previous live directories. Build edition switches in a staging directory and swap only on success. Add a test that a malformed lexicon leaves the old engine untouched.
+
+Confidence: High.
+
+P2 — HIGH — Parse error saves a checkpoint past unflushed messages
+Where: ChatProcessorEngine.processAll 219-275 and catch block 298-310; pending-file selection line 60.
+
+Scenario: A JSON/TXT file throws after 1,200 of a 2,000-message batch. The catch block writes the in-memory fLines, fMessages, fWords, and fPairs values, but the unflushed batch maps are discarded. On restart, the error file is retried from the advanced line number, so the 1,200 messages are skipped while file counters claim they were processed.
+
+Impact: Silent loss of training counts and holdout samples; preview numbers disagree with the database.
+
+Suggested fix (not executed): Keep counters from the last committed batch and persist those on failure, or flush the current batch atomically before marking error. Add a test that injects a parser exception mid-batch, resumes, and compares totals with a clean run.
+
+Confidence: High.
+
+P3 — HIGH — Stage 3 plan for trained_{lang}.tsv can corrupt user learned data and does not use trained n-grams
+Where: Plan lines 11, 54-55, 126; reference Dictionary.kt lines 162-165, 203, 535-559, 715-718, 750-771.
+
+Scenario: The plan loads trained words into the keyboard's learned map inside loadUser(). Later save() writes the entire learned map back to the user's learned_{lang}.tsv. Trained words become permanent user words, count against MAX_LEARNED, and can cause real user words to be trimmed. Also, predictions() reads n-grams from bigram/trigram loaded from seed/user files, so trained bigrams and trigrams have no consumer under the "one insertion in loadUser()" plan.
+
+Impact: User keyboard data is polluted; eviction behaves unpredictably; exported n-grams appear to train but do nothing.
+
+Suggested fix (not executed): Load trained data into a separate trained structure, never into learned, and exclude it from save(). Add a predictions() scoring path that consumes trained pairs/triples with explicit weights, plus a defined patch format. Alternative: if reusing learned, track the source and make save()/trim/forget treat trained entries separately.
+
+Confidence: High.
+
+P4 — HIGH — Cancel and concurrent-processing races
+Where: MainActivity.handleChatImport 460-473; onRemoveChatFile 236-263; onStartProcessing 283-285; ChatImporter 45, 154; ProcessingService.start 53-63 and onStartCommand 97-99.
+
+Scenario A: User cancels during chat import. ChatImporter breaks and returns the files already added; handleChatImport starts the processing service anyway.
+Scenario B: Processing is running and the user removes a file or taps Reprocess. ProcessingService.start() clears the cancel flag, but onStartCommand ignores the new reset while the old job is active. Meanwhile MainActivity clears/deletes counts.
+Scenario C: Rapid double-start or remove while processing can race with Room resets.
+
+Impact: Unwanted processing after Cancel, reset that never happens, stale counts reappearing, or database state races.
+
+Suggested fix (not executed): Check the work-cancelled flag before auto-starting processing. Make the service own a single job with serialized commands: cancel-and-join before reset. Disable or queue Remove/Reprocess while processing. Add concurrency/cancel tests.
+
+Confidence: High.
+
+P5 — MEDIUM-HIGH — Imported chats and database are included in cloud backup
+Where: AndroidManifest.xml 9-12; empty backup_rules.xml and data_extraction_rules.xml; ChatImporter 118-146; MainActivity.onClearImportedData 265-277.
+
+Scenario: The app copies every imported chat file into filesDir/imported_chats, stores counts and holdout samples in Room, and allows backup with no exclusions. Android auto backup can upload those personal chats and derived data. Raw chat copies also remain after processing unless the user removes them or clears all data.
+
+Impact: Private chat text leaves the device through cloud backup, contrary to the offline/on-device promise.
+
+Suggested fix (not executed): Set allowBackup=false or explicitly exclude file, database, and shared preferences in backup/extraction rules. Consider offering "delete raw chat files after processing" or storing only what is needed for reprocessing.
+
+Confidence: High.
+
+P6 — MEDIUM — Preview counts contradict planned training/export caps
+Where: MainActivity.refreshDatabaseSummary 536-538; TrainerDatabase.sampleEligibleWords 154-155; plan lines 52 and 128-130.
+
+Scenario: The plan caps export at top 10,000 words, 100,000 bigrams, and 50,000 trigrams. The UI preview instead caps bigrams at 30,000 and trigrams at 20,000, and samples up to 10,000 words with LIMIT 10000 and no ORDER BY. The "new words / existing words" split therefore depends on arbitrary row order, not the top-frequency 10,000.
+
+Impact: Users approve training based on incorrect numbers; Stage 3 may repeat the same mismatch.
+
+Suggested fix (not executed): Define one shared caps object (10k/100k/50k, minimum counts) and use it in preview, training, and export. Order word queries by count descending, then word.
+
+Confidence: High.
+
+P7 — MEDIUM — Encoding edge cases: UTF-16 BOM and short Windows-1256 files
+Where: EncodingDetector 27-38, 55-61; ChatParsers Telegram 142-145 and Generic 204-223.
+
+Scenario: A JSON export saved as UTF-16LE/BE with BOM is detected correctly, but the decoded first character is U+FEFF. JSON parsers do not skip it before JsonReader.peek(), so valid files can fail. A short Windows-1256 Arabic file with fewer than three bytes in the 0xC1..0xED range is classified as ISO-8859-1.
+
+Impact: Some valid exports fail to process or decode Arabic incorrectly.
+
+Suggested fix (not executed): Use a reader that consumes a leading BOM for all text and JSON parsers; improve Windows-1256 detection for invalid Windows-1252/Arabic bytes. Add UTF-16 BOM JSON and short Windows-1256 fixtures.
+
+Confidence: Medium for the JsonReader BOM behavior (not executed); high that the code does not strip it.
+
+P8 — LOW — Shared state can lose updates
+Where: TrainerStateStore 118-132, 151-209, 221-228.
+
+Scenario: A processing completion refresh and an engine inspection save read-modify-write the same JSON preference at nearly the same time.
+
+Impact: One set of state fields can overwrite the other until a later refresh; UI may show stale engine or summary data.
+
+Suggested fix (not executed): Make state mutations synchronized or route all writes through a single serialized writer.
+
+Confidence: Medium.
+
+P9 — LOW — Streaming builder performance/parity caveats are not covered by tests
+Where: StreamingLexBuilder 290, 300-303, 333-337; LexGenBuilderTest 147-150; ChatImporterAndProcessorTest 115.
+
+Scenario: Very large dictionaries make prefixCounts grow in heap despite the streaming design. SQLite binary ordering of norm differs from Kotlin UTF-16 ordering for supplementary characters. Tests cover 60k words and 50k messages, not the planned 100k+ line case, and do not test failed-patch/build or error-resume paths.
+
+Impact: Possible memory spike on very large lexicons and rare search-order mismatch; tests give more confidence than they should.
+
+Suggested fix (not executed): Bound/offload prefix counting, sort norm groups with a Kotlin comparator or document the supported character range, and add larger/error tests.
+
+Confidence: Medium.
+
+--------------------------------------------------------------------
+4. STAGE 3 READINESS
+--------------------------------------------------------------------
+
+Do not start Stage 3 coding yet. The architecture is a good base, but the data and state integrity bugs above should be fixed first.
+
+MUST FIX BEFORE STAGE 3:
+1. P1: transactional engine import and edition switching.
+2. P2: checkpoint consistency after parse errors.
+3. P4: cancel/processing serialization and reset rules.
+4. P5: backup exclusions for chats/database.
+5. P3 + P6: approve the Stage 3 data contract before writing training/export code:
+   - trained words loaded separately from learned;
+   - explicit consumer for trained words and n-grams in predictions();
+   - shared caps: 10,000 words, 100,000 bigrams, 50,000 trigrams;
+   - exact TSV schemas and Dictionary.kt patch hunks.
+
+PLAN DECISIONS TO CHANGE:
+- loadUser() insertion into learned (plan lines 11, 54-55): replace with separate trained state and a prediction-scoring branch. Otherwise save() writes trained words into the user file.
+- Single-hunk patch: insufficient if trained bigrams/trigrams must affect predictions. Specify either two minimal hunks (loadUser + predictions) or a small helper class plus minimal call sites, and make the patch idempotent.
+- tryPredict(lang, text) (plan line 126): the reference engine predicts from previous words (prev, prev2) and separately completes prefixes (candidates). Define the bridge contract, e.g. tryPredict(lang, prefix, prev2, prev) or separate completion/prediction methods.
+- Backup scope and patch markers are undefined: state clearly what is snapshotted (counts, trained files, history, state), how restore rolls back, and what marker prevents double-patching.
+- Caps mismatch: use one constants source; do not keep 30k/20k in preview while exporting 100k/50k.
+
+CAN BE DEFERRED:
+P7 encoding edge cases, P8 state-write locking, P9 builder memory/Unicode hardening. They should be tested during Stage 3, but they do not block starting after the must-fix list.
+
+--------------------------------------------------------------------
+5. SMALL ORDERED STAGE 3 IMPLEMENTATION STEPS
+--------------------------------------------------------------------
+
+Step 0 — Clear blockers (before feature work)
+- Files: ProjectInspector.kt, MainActivity.kt, ChatProcessorEngine.kt, ProcessingService.kt, AndroidManifest.xml, backup_rules.xml, data_extraction_rules.xml.
+- Tests: failed lexicon build preserves old engine; error-resume totals equal clean run; cancel import does not start processing; remove/reset while active is serialized; backup rules exclude chats/DB.
+- Proof: those tests pass and an inspection/processing smoke run on API 37.
+
+Step 1 — EnginePort with trained-data consumer
+- Files: new engine/port/EnginePort.kt (and TrainedLexiconStore.kt), using LexReader, Norm, Offensive equivalent.
+- Implement reference scoring: OWN = 12, trigram x4, tie-break by key, distinctBy nk, offensive filter toggle; support live prediction and prefix candidates.
+- Tests: EnginePortTest.kt with fixed lexicon/trained fixtures for Before/After top-3 results and known scores.
+- Proof: JVM tests pass and a fixture comparison against the reference Dictionary.predictions() behavior matches.
+
+Step 2 — Training, Dry Run, backup/restore, history
+- Files: new engine/train/TrainingEngine.kt, engine/backup/BackupManager.kt; use shared caps constants.
+- Rules: minimum word count 5, n-gram count 3; top 10k/100k/50k; word validation; dry run mutates nothing; atomic snapshot with manifest/hash; restore verifies and swaps.
+- Tests: TrainingEngineTest.kt, BackupManagerTest.kt — dry run leaves hashes unchanged, caps/min count exact, backup -> restore byte-identical, seed rows preserved.
+- Proof: tests pass with temp DB and snapshot checksum output.
+
+Step 3 — Dictionary patcher and export ZIP
+- Files: new engine/export/DictionaryPatcher.kt, ExportManager.kt; SAF CreateDocument launcher in MainActivity.kt.
+- Output per approved schema: trained_{lang}.tsv, merged seed_{lang}.tsv, patched Dictionary.kt, unified .diff, manifest.
+- Tests: DictionaryPatcherTest.kt, ExportManagerTest.kt — applying patch twice is byte-identical; diff has only expected hunks; TSV lines have no tabs/newlines/control characters; ZIP read-back matches manifest; seed merge preserves existing rows.
+- Proof: golden fixture diff and a readable export ZIP from a fixture project.
+
+Step 4 — Try Engine UI and bridge
+- Files: TrainerBridge.kt, MainActivity.kt, lens-trainer.html.
+- Add tryPredict, runEval, getDiff (or the finalized signatures), a Try Engine screen with disclaimer "port of the Lens engine, not the keyboard", live top-3 box, Before/After accuracy, and diff viewer.
+- Tests: AppSmokeTest asset assertions; TrainerStateStore persistence for evaluation/history; Robolectric state JSON; manual API 37 smoke test.
+- Proof: bridge methods exist, HTML view renders on device, evaluation matches fixture expectations.
+
+Step 5 — Stage 3 polish
+- Files: themes.xml, libs.versions.toml, MainActivity.kt.
+- Add native splash screen. Adaptive/monochrome launcher icon and edge-to-edge are already present; verify them rather than rebuilding them.
+- Tests/proof: cold-start smoke test, icon preview check, full import -> process -> evaluate -> dry run -> export -> restore run.
+
+--------------------------------------------------------------------
+6. WHAT I DID NOT VERIFY
+--------------------------------------------------------------------
+
+- I did not run Gradle/Robolectric tests, build an APK, or run the app on a device/emulator (review-only; no downloads).
+- I did not test a real GlassKeyboard project ZIP or real 500k-message chat exports; heap, speed, battery, notification, and API 37 foreground-service behavior are unverified.
+- I did not visually verify the WebView UI, RTL/LTR layout, PDF/mockup fidelity, haptics, or JS bridge behavior at runtime.
+- I did not verify Android auto-backup rules or SAF provider MIME quirks on a real device.
+- I did not execute the binary-parity edge cases (supplementary Unicode, UTF-16 BOM JSON, short Windows-1256 text, cancellation during chat import, parse-error resume); conclusions there come from code reading.
+- Secrets: no real key, keystore, or password was found in the ZIP. .env.example contains only placeholder content, and the build file uses standard debug-signing defaults; no values were printed.
+
+--------------------------------------------------------------------
+VERDICT
+--------------------------------------------------------------------
+
+FIX FIRST, THEN START STAGE 3. In order: (1) make engine import/edition switching transactional, (2) fix parse-error checkpointing, (3) serialize cancel/reset/processing, (4) exclude chats and DB from backup, (5) approve and document the corrected Stage 3 trained-data contract and shared caps. After those fixes and their tests, Stage 3 can begin safely.

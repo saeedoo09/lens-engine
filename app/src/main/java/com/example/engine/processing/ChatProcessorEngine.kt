@@ -109,6 +109,12 @@ class ChatProcessorEngine(
                 var fPairs = fileEntity.pairCount
                 var fLines = fileEntity.processedLines
 
+                var committedMessages = fMessages
+                var committedDups = fDups
+                var committedWords = fWords
+                var committedPairs = fPairs
+                var committedLines = fLines
+
                 val wordsBatch = HashMap<Pair<String, String>, Int>(4096)
                 val bigramsBatch = HashMap<Triple<String, String, String>, Int>(4096)
                 val trigramsBatch = HashMap<List<String>, Int>(4096)
@@ -194,6 +200,12 @@ class ChatProcessorEngine(
                         s.executeUpdateDelete()
                     }
 
+                    committedMessages = fMessages
+                    committedDups = fDups
+                    committedWords = fWords
+                    committedPairs = fPairs
+                    committedLines = fLines
+
                     val pct = (((filesDone.toFloat() + 0.5f) / maxOf(files.size, 1)) * 100f).toInt().coerceIn(1, 99)
                     onProgress?.invoke(pct, fileEntity.fileName, totalMessagesAll)
                 }
@@ -233,16 +245,15 @@ class ChatProcessorEngine(
 
                             if (processed.isHoldout) {
                                 // Keep held-out 5% strictly out of training counts for honest Before/After testing
-                                val firstBg = processed.bigrams.firstOrNull()
-                                if (firstBg != null) {
+                                for (bg in processed.bigrams.take(20)) {
                                     holdoutBatch += HoldoutRow(
                                         lang = processed.lang,
                                         prev2 = null,
-                                        prev = if (firstBg.first == TextProcessor.START_MARKER) null else firstBg.first,
-                                        target = firstBg.second
+                                        prev = if (bg.first == TextProcessor.START_MARKER) null else bg.first,
+                                        target = bg.second
                                     )
                                 }
-                                processed.trigrams.firstOrNull()?.let { tg ->
+                                for (tg in processed.trigrams.take(20)) {
                                     holdoutBatch += HoldoutRow(
                                         lang = processed.lang,
                                         prev2 = tg.first,
@@ -296,14 +307,19 @@ class ChatProcessorEngine(
                     val pct = ((filesDone.toFloat() / maxOf(files.size, 1)) * 100f).toInt().coerceIn(0, 100)
                     onProgress?.invoke(pct, fileEntity.fileName, totalMessagesAll)
                 } catch (t: Throwable) {
+                    // Roll back in-memory counters to the last committed batch so unflushed messages are NEVER skipped on resume
+                    totalMessagesAll -= (fMessages - committedMessages)
+                    totalDupsAll -= (fDups - committedDups)
+                    totalWordsAll -= (fWords - committedWords)
+                    totalPairsAll -= (fPairs - committedPairs)
                     dao.updateFileProgress(
                         id = fileEntity.id,
                         status = "error",
-                        messages = fMessages,
-                        dups = fDups,
-                        words = fWords,
-                        pairs = fPairs,
-                        lines = fLines,
+                        messages = committedMessages,
+                        dups = committedDups,
+                        words = committedWords,
+                        pairs = committedPairs,
+                        lines = committedLines,
                         encoding = charset.name(),
                         errorCode = "parse_error"
                     )

@@ -20,10 +20,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground dataSync service executing streaming chat processing off the main thread with real
@@ -49,9 +51,9 @@ class ProcessingService : Service() {
         private val _status = MutableStateFlow(LiveStatus())
         val status: StateFlow<LiveStatus> = _status
         private val cancelFlag = AtomicBoolean(false)
+        private val runGeneration = AtomicInteger(0)
 
         fun start(context: Context, resetFirst: Boolean = false) {
-            cancelFlag.set(false)
             val intent = Intent(context, ProcessingService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESET, resetFirst)
@@ -94,15 +96,25 @@ class ProcessingService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notif)
                 }
-                if (job?.isActive != true) {
-                    job = scope.launch { runWork(resetFirst, lang) }
+                val previous = job
+                val myGen = runGeneration.incrementAndGet()
+                // Signal any active job to stop so this new command (especially reset) runs serially
+                if (previous?.isActive == true) {
+                    cancelFlag.set(true)
+                }
+                job = scope.launch {
+                    previous?.cancelAndJoin()
+                    // Only proceed if a newer command hasn't already superseded this one
+                    if (runGeneration.get() != myGen) return@launch
+                    cancelFlag.set(false)
+                    runWork(resetFirst, lang, myGen)
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runWork(resetFirst: Boolean, lang: String) {
+    private suspend fun runWork(resetFirst: Boolean, lang: String, myGen: Int) {
         val store = TrainerStateStore(this)
         val options = TextProcessor.Options(
             cleanText = store.getOption("cleanText", true),
@@ -118,9 +130,10 @@ class ProcessingService : Service() {
             engine.processAll(
                 options = options,
                 resetFirst = resetFirst,
-                isCancelled = { cancelFlag.get() },
+                isCancelled = { cancelFlag.get() || runGeneration.get() != myGen },
                 onProgress = { pct, fileName, msgs ->
-                    val detail = if (lang == "ar") "$fileName · $msgs" else "$fileName · $msgs"
+                    if (runGeneration.get() != myGen) return@processAll
+                    val detail = "$fileName · $msgs"
                     _status.value = LiveStatus(
                         active = true,
                         pct = pct,
@@ -131,22 +144,29 @@ class ProcessingService : Service() {
                     nm.notify(NOTIFICATION_ID, buildNotification(title, detail, pct))
                 }
             )
-            _status.value = LiveStatus(
-                active = false,
-                pct = if (cancelFlag.get()) 0 else 100,
-                stage = if (cancelFlag.get()) "cancelled" else "done",
-                cancelled = cancelFlag.get()
-            )
+            if (runGeneration.get() == myGen) {
+                val cancelled = cancelFlag.get()
+                _status.value = LiveStatus(
+                    active = false,
+                    pct = if (cancelled) 0 else 100,
+                    stage = if (cancelled) "cancelled" else "done",
+                    cancelled = cancelled
+                )
+            }
         } catch (t: Throwable) {
-            _status.value = LiveStatus(
-                active = false,
-                pct = 0,
-                stage = "error",
-                error = if (lang == "ar") "تعذرت معالجة الملفات." else "Could not process imported files."
-            )
+            if (runGeneration.get() == myGen) {
+                _status.value = LiveStatus(
+                    active = false,
+                    pct = 0,
+                    stage = "error",
+                    error = if (lang == "ar") "تعذرت معالجة الملفات." else "Could not process imported files."
+                )
+            }
         } finally {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (runGeneration.get() == myGen) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 

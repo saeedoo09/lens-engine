@@ -30,6 +30,7 @@ import com.example.engine.lens.ProjectInspector
 import com.example.engine.lens.StreamingLexBuilder
 import com.example.engine.processing.ChatImporter
 import com.example.engine.processing.ProcessingService
+import com.example.engine.train.TrainingCaps
 import com.example.ui.TrainerBridge
 import com.example.ui.TrainerStateStore
 import kotlinx.coroutines.Dispatchers
@@ -186,14 +187,14 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
 
     override fun onSelectEdition(edition: String) {
         val projectName = stateStore.projectName ?: return
-        if (workActive) return
+        if (workActive || ProcessingService.status.value.active) return
         workCancelled.set(false)
         workActive = true
         pushWork(true, 10, "building_lex", edition.uppercase(Locale.US))
         lifecycleScope.launch {
             try {
                 val report = withContext(Dispatchers.IO) {
-                    inspector.inspect(
+                    inspector.switchEdition(
                         projectName = projectName,
                         preferredEdition = edition,
                         isCancelled = { workCancelled.get() },
@@ -206,11 +207,11 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 stateStore.saveInspection(report)
                 refreshDatabaseSummary()
                 pushWork(false, 100, "done", "")
-                if (report.errors.isNotEmpty()) {
-                    pushError(localizeError("lex_build_failed"))
-                }
             } catch (_: StreamingLexBuilder.CancelledException) {
                 pushWork(false, 0, "cancelled", "")
+            } catch (_: ProjectInspector.InvalidEngineException) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("lex_build_failed"))
             } catch (_: Throwable) {
                 pushWork(false, 0, "error", "")
                 pushError(localizeError("lex_build_failed"))
@@ -234,6 +235,10 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onRemoveChatFile(fileId: Long) {
+        if (ProcessingService.status.value.active) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
         lifecycleScope.launch {
             val remaining = withContext(Dispatchers.IO) {
                 val dao = database.dao()
@@ -263,6 +268,10 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onClearImportedData() {
+        if (ProcessingService.status.value.active) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
         ProcessingService.cancel()
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
@@ -416,9 +425,9 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     contentResolver.openInputStream(uri)?.use { stream ->
                         inspector.addMissingFile(exactName, stream)
                     } ?: error("open_failed")
-                    inspector.inspect(
+                    inspector.switchEdition(
                         projectName = projectName,
-                        preferredEdition = stateStore.selectedEdition,
+                        preferredEdition = stateStore.selectedEdition ?: "v2",
                         isCancelled = { workCancelled.get() },
                         onProgress = { lang, idx, total, sub ->
                             val pct = (20f + ((idx + sub) / maxOf(total, 1)) * 75f).toInt().coerceIn(20, 95)
@@ -465,11 +474,15 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     )
                 }
                 refreshDatabaseSummary()
-                pushWork(false, 100, "done", "")
-                if (summary.skippedInvalid > 0 && summary.addedFiles.isEmpty()) {
-                    pushError(localizeError("invalid_chat_files"))
-                } else if (summary.addedFiles.isNotEmpty()) {
-                    startProcessingWithPermission(resetFirst = false)
+                if (workCancelled.get()) {
+                    pushWork(false, 0, "cancelled", "")
+                } else {
+                    pushWork(false, 100, "done", "")
+                    if (summary.skippedInvalid > 0 && summary.addedFiles.isEmpty()) {
+                        pushError(localizeError("invalid_chat_files"))
+                    } else if (summary.addedFiles.isNotEmpty()) {
+                        startProcessingWithPermission(resetFirst = false)
+                    }
                 }
             } catch (e: ChatImporter.ImportValidationException) {
                 pushWork(false, 0, "error", "")
@@ -533,9 +546,9 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             val sWords = dao.sumWords(lang)
             val eligibleWords = dao.countEligibleTrainedWords(lang)
             val uBigrams = dao.countUniqueBigrams(lang)
-            val eligibleBigrams = dao.countEligibleBigrams(lang).coerceAtMost(30_000)
+            val eligibleBigrams = dao.countEligibleBigrams(lang).coerceAtMost(TrainingCaps.MAX_BIGRAMS)
             val uTrigrams = dao.countUniqueTrigrams(lang)
-            val eligibleTrigrams = dao.countEligibleTrigrams(lang).coerceAtMost(20_000)
+            val eligibleTrigrams = dao.countEligibleTrigrams(lang).coerceAtMost(TrainingCaps.MAX_TRIGRAMS)
 
             totalNewBigrams += eligibleBigrams
             totalNewTrigrams += eligibleTrigrams
@@ -547,7 +560,11 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 hasLexForComparison = true
                 runCatching {
                     val reader = LexReader.map(lexFile)
-                    val sample = dao.sampleEligibleWords(lang)
+                    val sample = dao.sampleEligibleWords(
+                        lang = lang,
+                        minCount = TrainingCaps.MIN_WORD_COUNT,
+                        limit = TrainingCaps.MAX_TRAINED_WORDS
+                    )
                     var existing = 0
                     var novel = 0
                     for (w in sample) {
@@ -557,7 +574,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     totalNewWords += novel
                 }
             } else {
-                totalNewWords += eligibleWords.coerceAtMost(10_000)
+                totalNewWords += eligibleWords.coerceAtMost(TrainingCaps.MAX_TRAINED_WORDS)
             }
 
             chatLangs.put(JSONObject().apply {
@@ -634,6 +651,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "add_file_failed" -> if (ar) "تعذرت إضافة الملف المحدد." else "Could not add the selected file."
             "invalid_chat_files" -> if (ar) "لا توجد ملفات TXT أو JSON أو ZIP صالحة." else "No valid TXT, JSON, or ZIP chat files were found."
             "import_failed" -> if (ar) "تعذر استيراد ملفات المحادثات." else "Could not import the selected chat files."
+            "busy_processing" -> if (ar) "المعالجة شغالة حاليًا. الغيها الأول قبل الحذف أو المسح." else "Processing is running. Cancel it first before removing or clearing files."
             "stage3_training" -> if (ar) "تنفيذ التدريب وحفظ النتائج يتبع المرحلة الثالثة." else "Running training belongs to Stage 3."
             "stage3_backup" -> if (ar) "استعادة النسخة الاحتياطية تتبع المرحلة الثالثة." else "Backup restore belongs to Stage 3."
             "stage3_export" -> if (ar) "تصدير ملفات التدريب وفرق التعديل يتبع المرحلة الثالثة." else "Exporting trained files and diff belongs to Stage 3."

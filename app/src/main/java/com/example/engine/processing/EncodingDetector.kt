@@ -52,13 +52,21 @@ object EncodingDetector {
         }.getOrDefault(false)
         if (validUtf8) return Charsets.UTF_8
 
-        // Non-UTF-8 bytes in Arabic exports are almost always Windows-1256
+        // Non-UTF-8 bytes in Arabic exports are almost always Windows-1256 (even in very short snippets)
         var arabicHighBytes = 0
+        var totalHighBytes = 0
         for (i in 0 until length) {
             val v = sample[i].toInt() and 0xFF
-            if (v in 0xC1..0xED) arabicHighBytes++
+            if (v >= 0x80) {
+                totalHighBytes++
+                if (v in 0xC1..0xED) arabicHighBytes++
+            }
         }
-        return if (arabicHighBytes >= 3) WIN_1256 else Charsets.ISO_8859_1
+        return if (arabicHighBytes >= 3 || (totalHighBytes > 0 && arabicHighBytes * 5 >= totalHighBytes * 2)) {
+            WIN_1256
+        } else {
+            Charsets.ISO_8859_1
+        }
     }
 
     private fun trimIncompleteUtf8Tail(buf: ByteArray, len: Int): Int {

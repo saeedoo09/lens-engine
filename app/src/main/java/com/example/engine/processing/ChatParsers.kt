@@ -39,7 +39,7 @@ object ChatParserRegistry {
 
     fun selectParser(file: File, charset: Charset): ChatParser {
         val sample = ArrayList<String>(12)
-        BufferedReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 8192), charset), 8192).use { r ->
+        BufferedReader(openBomStrippedReader(file, charset, 8192), 8192).use { r ->
             repeat(12) {
                 val line = r.readLine() ?: return@use
                 sample += line
@@ -139,7 +139,7 @@ class TelegramJsonParser : ChatParser {
         onMessage: (String, Long) -> Unit
     ) {
         var index = 0L
-        JsonReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 32 * 1024), charset)).use { reader ->
+        JsonReader(openBomStrippedReader(file, charset, 32 * 1024)).use { reader ->
             reader.isLenient = true
             if (reader.peek() != JsonToken.BEGIN_OBJECT) return
             reader.beginObject()
@@ -203,7 +203,7 @@ class GenericJsonParser : ChatParser {
         var index = 0L
         val firstNonWs = readFirstNonWhitespace(file, charset)
         if (firstNonWs == '[') {
-            JsonReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 32 * 1024), charset)).use { reader ->
+            JsonReader(openBomStrippedReader(file, charset, 32 * 1024)).use { reader ->
                 reader.isLenient = true
                 reader.beginArray()
                 while (reader.hasNext() && !isCancelled()) {
@@ -218,7 +218,7 @@ class GenericJsonParser : ChatParser {
 
         // Try single root object with messages/data array, else JSONL fallback
         val parsedRoot = runCatching {
-            JsonReader(InputStreamReader(BufferedInputStream(FileInputStream(file), 32 * 1024), charset)).use { reader ->
+            JsonReader(openBomStrippedReader(file, charset, 32 * 1024)).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_OBJECT) return@use false
                 reader.beginObject()
@@ -290,7 +290,7 @@ class GenericJsonParser : ChatParser {
     }
 
     private fun readFirstNonWhitespace(file: File, charset: Charset): Char {
-        InputStreamReader(BufferedInputStream(FileInputStream(file), 1024), charset).use { r ->
+        openBomStrippedReader(file, charset, 1024).use { r ->
             while (true) {
                 val c = r.read()
                 if (c < 0) return '\u0000'
@@ -357,4 +357,17 @@ private fun readFlexibleText(reader: JsonReader): String? = when (reader.peek())
         reader.skipValue()
         null
     }
+}
+
+private fun openBomStrippedReader(file: File, charset: Charset, bufferSize: Int): java.io.Reader {
+    val buffered = BufferedReader(
+        InputStreamReader(BufferedInputStream(FileInputStream(file), bufferSize), charset),
+        bufferSize
+    )
+    buffered.mark(2)
+    val first = buffered.read()
+    if (first != '\uFEFF'.code && first != -1) {
+        buffered.reset()
+    }
+    return buffered
 }

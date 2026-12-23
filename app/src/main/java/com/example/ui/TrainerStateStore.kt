@@ -115,21 +115,23 @@ class TrainerStateStore(context: Context) {
             for (ed in report.availableEditions) put(ed)
         }
 
-        val state = loadRawState()
-        state.put("engine", report.projectName)
-        state.put("words", formatInt(totalWords))
-        state.put("pairs", formatInt(totalPairs + totalTriples))
-        state.put("lexPairs", formatInt(totalPairs))
-        state.put("lexTriples", formatInt(totalTriples))
-        state.put("langCount", report.builtLexicons.size)
-        state.put("engineFiles", engineFiles)
-        state.put("engineLangs", langs)
-        state.put("availableEditions", editions)
-        if (report.selectedEdition != null) state.put("selectedEdition", report.selectedEdition)
-        else state.remove("selectedEdition")
-        state.put("projectFileCount", report.fileCount)
-        state.put("projectBytes", report.totalExtractedBytes)
-        saveRawState(state)
+        synchronized(this) {
+            val state = loadRawState()
+            state.put("engine", report.projectName)
+            state.put("words", formatInt(totalWords))
+            state.put("pairs", formatInt(totalPairs + totalTriples))
+            state.put("lexPairs", formatInt(totalPairs))
+            state.put("lexTriples", formatInt(totalTriples))
+            state.put("langCount", report.builtLexicons.size)
+            state.put("engineFiles", engineFiles)
+            state.put("engineLangs", langs)
+            state.put("availableEditions", editions)
+            if (report.selectedEdition != null) state.put("selectedEdition", report.selectedEdition)
+            else state.remove("selectedEdition")
+            state.put("projectFileCount", report.fileCount)
+            state.put("projectBytes", report.totalExtractedBytes)
+            saveRawState(state)
+        }
     }
 
     fun updateProcessingSummary(
@@ -148,74 +150,76 @@ class TrainerStateStore(context: Context) {
         chatLangStats: JSONArray,
         history: List<TrainingHistoryEntity>
     ) {
-        val state = loadRawState()
-        val filesJson = JSONArray().apply {
-            for (f in files) {
-                put(JSONObject().apply {
-                    put("id", f.id)
-                    put("name", f.fileName)
-                    put("sizeBytes", f.sizeBytes)
-                    put("format", f.format)
-                    put("encoding", f.encoding)
-                    put("status", f.status)
-                    put("messages", f.messageCount)
-                    put("duplicates", f.duplicateCount)
-                    put("words", f.wordCount)
-                })
+        synchronized(this) {
+            val state = loadRawState()
+            val filesJson = JSONArray().apply {
+                for (f in files) {
+                    put(JSONObject().apply {
+                        put("id", f.id)
+                        put("name", f.fileName)
+                        put("sizeBytes", f.sizeBytes)
+                        put("format", f.format)
+                        put("encoding", f.encoding)
+                        put("status", f.status)
+                        put("messages", f.messageCount)
+                        put("duplicates", f.duplicateCount)
+                        put("words", f.wordCount)
+                    })
+                }
             }
-        }
-        state.put("importedFiles", filesJson)
-        state.put("fileCount", files.size)
-        state.put("totalImportBytes", files.sumOf { it.sizeBytes })
-        state.put("messages", formatInt(messages))
-        state.put("duplicates", formatInt(duplicates))
-        state.put("extracted", formatInt(extractedWords))
-        state.put("extractedPairs", formatInt(extractedPairs))
-        state.put("holdoutCount", formatInt(holdoutCount))
-        if (newWords != null) state.put("newWords", formatInt(newWords)) else state.remove("newWords")
-        if (oldWords != null) state.put("oldWords", formatInt(oldWords)) else state.remove("oldWords")
-        state.put("newPairs", formatInt(newBigrams + newTrigrams))
-        state.put("newBigrams", formatInt(newBigrams))
-        state.put("newTrigrams", formatInt(newTrigrams))
-        if (arPercent != null && enPercent != null) {
-            state.put("split", "$arPercent% / $enPercent%")
-            state.put("arPct", arPercent)
-            state.put("enPct", enPercent)
-        } else {
-            state.remove("split")
-            state.remove("arPct")
-            state.remove("enPct")
-        }
-        state.put("chatLangs", chatLangStats)
+            state.put("importedFiles", filesJson)
+            state.put("fileCount", files.size)
+            state.put("totalImportBytes", files.sumOf { it.sizeBytes })
+            state.put("messages", formatInt(messages))
+            state.put("duplicates", formatInt(duplicates))
+            state.put("extracted", formatInt(extractedWords))
+            state.put("extractedPairs", formatInt(extractedPairs))
+            state.put("holdoutCount", formatInt(holdoutCount))
+            if (newWords != null) state.put("newWords", formatInt(newWords)) else state.remove("newWords")
+            if (oldWords != null) state.put("oldWords", formatInt(oldWords)) else state.remove("oldWords")
+            state.put("newPairs", formatInt(newBigrams + newTrigrams))
+            state.put("newBigrams", formatInt(newBigrams))
+            state.put("newTrigrams", formatInt(newTrigrams))
+            if (arPercent != null && enPercent != null) {
+                state.put("split", "$arPercent% / $enPercent%")
+                state.put("arPct", arPercent)
+                state.put("enPct", enPercent)
+            } else {
+                state.remove("split")
+                state.remove("arPct")
+                state.remove("enPct")
+            }
+            state.put("chatLangs", chatLangStats)
 
-        val histJson = JSONArray().apply {
-            for (h in history) {
-                put(JSONObject().apply {
-                    put("date", h.dateLabel)
-                    put("mode", h.mode)
-                    put("words", h.wordsAdded)
-                    put("bigrams", h.bigramsAdded)
-                    put("trigrams", h.trigramsAdded)
-                    put("resultCode", h.resultCode)
-                })
+            val histJson = JSONArray().apply {
+                for (h in history) {
+                    put(JSONObject().apply {
+                        put("date", h.dateLabel)
+                        put("mode", h.mode)
+                        put("words", h.wordsAdded)
+                        put("bigrams", h.bigramsAdded)
+                        put("trigrams", h.trigramsAdded)
+                        put("resultCode", h.resultCode)
+                    })
+                }
             }
+            state.put("history", histJson)
+            if (history.isNotEmpty()) {
+                state.put("lastTraining", history.first().dateLabel)
+            } else {
+                state.remove("lastTraining")
+            }
+            saveRawState(state)
         }
-        state.put("history", histJson)
-        if (history.isNotEmpty()) {
-            state.put("lastTraining", history.first().dateLabel)
-        } else {
-            state.remove("lastTraining")
-        }
-        saveRawState(state)
     }
 
-    fun buildStateJson(workJson: JSONObject? = null): String {
+    fun buildStateJson(workJson: JSONObject? = null): String = synchronized(this) {
         val state = loadRawState()
         state.put("lang", language)
         state.put("theme", theme)
         state.put("options", optionsJson())
         if (workJson != null) state.put("work", workJson)
-        return state.toString()
+        state.toString()
     }
 
     private fun loadRawState(): JSONObject {

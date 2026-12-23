@@ -176,8 +176,11 @@ class ProjectInspector(
             )
 
             if (isCancelled()) throw StreamingLexBuilder.CancelledException()
+            if (report.errors.isNotEmpty()) {
+                throw InvalidEngineException("lex_build_failed", report.errors.joinToString("; "))
+            }
 
-            // Atomically swap staging dirs into live dirs
+            // Atomically swap staging dirs into live dirs only after all lexicons succeed
             swapDir(stageProjectDir, projectDir)
             swapDir(stageOverridesDir, overridesDir)
             swapDir(stageLexDir, lexOutDir)
@@ -220,6 +223,48 @@ class ProjectInspector(
             }
         }
         return target
+    }
+
+    /**
+     * Rebuilds lexicons for [preferredEdition] inside a staging directory and swaps into
+     * [lexOutDir] only if every lexicon succeeds. Leaves the previous live lexicons untouched on failure or cancel.
+     */
+    fun switchEdition(
+        projectName: String,
+        preferredEdition: String,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((lang: String, index: Int, total: Int, subFraction: Float) -> Unit)? = null
+    ): InspectionReport {
+        val stageLexDir = File(lexOutDir.parentFile, "${lexOutDir.name}_stage")
+        stageLexDir.deleteRecursively()
+        stageLexDir.mkdirs()
+        try {
+            val staged = ProjectInspector(projectDir, overridesDir, stageLexDir, workDir)
+            val report = staged.inspect(
+                projectName = projectName,
+                preferredEdition = preferredEdition,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+            if (isCancelled()) throw StreamingLexBuilder.CancelledException()
+            if (report.errors.isNotEmpty()) {
+                throw InvalidEngineException("lex_build_failed", report.errors.joinToString("; "))
+            }
+            swapDir(stageLexDir, lexOutDir)
+            return inspectPathsOnly(
+                projectName = report.projectName,
+                fileCount = report.fileCount,
+                totalExtractedBytes = report.totalExtractedBytes,
+                preferredEdition = report.selectedEdition,
+                builtLexicons = report.builtLexicons.map { b ->
+                    b.copy(outputFile = File(lexOutDir, b.outputFile.name))
+                },
+                errors = emptyList()
+            )
+        } catch (t: Throwable) {
+            stageLexDir.deleteRecursively()
+            throw t
+        }
     }
 
     fun inspect(
@@ -402,15 +447,13 @@ class ProjectInspector(
                 path = ngramsSrc?.absolutePath,
                 category = "lexicon"
             )
-            if (ownCount > 0) {
-                statusList += EngineFileStatus(
-                    name = "own_$lang.txt",
-                    found = true,
-                    statusCode = "merged",
-                    count = ownCount,
-                    category = "lexicon"
-                )
-            }
+            statusList += EngineFileStatus(
+                name = "own_$lang.txt",
+                found = ownCount > 0,
+                statusCode = if (ownCount > 0) "merged" else "missing_optional",
+                count = ownCount,
+                category = "lexicon"
+            )
             statusList += EngineFileStatus(
                 name = "lex_$lang.pack",
                 found = built != null || packFile != null,
