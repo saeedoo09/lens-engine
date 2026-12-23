@@ -382,6 +382,28 @@ class ReviewFixesTest {
     }
 
     @Test
+    fun `R5 cancel between start and onStartCommand is preserved`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ProcessingService.start(ctx, resetFirst = false)
+        ProcessingService.cancel()
+        val intent = android.content.Intent(ctx, ProcessingService::class.java).apply {
+            action = ProcessingService.ACTION_START
+            putExtra(ProcessingService.EXTRA_RESET, false)
+        }
+        val controller = org.robolectric.Robolectric.buildService(ProcessingService::class.java, intent)
+            .create()
+            .startCommand(0, 1)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (ProcessingService.isBusy() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        assertFalse("Service should finish immediately without running work", ProcessingService.status.value.active)
+        assertEquals("cancelled", ProcessingService.status.value.stage)
+        assertTrue(ProcessingService.status.value.cancelled)
+        controller.destroy()
+    }
+
+    @Test
     fun `R7 strips BOM for UTF-16BE generic JSON and UTF-8 BOM JSONL`() {
         val json = """[{"text":"First BE"},{"text":"Second BE"}]"""
         val beBytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + json.toByteArray(Charsets.UTF_16BE)

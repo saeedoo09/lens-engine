@@ -1,0 +1,179 @@
+Lens Engine Trainer — Source Check: v1.0.2 vs v1.0.1 Review
+=========================================================
+
+Reviewed source: lens-engine-1.0.2.zip, compared with lens-engine-1.0.1.zip.
+Review only: no project files were changed and no Gradle/build/download commands were run by me.
+The user reports 42/42 tests passing and compile succeeded. I verified that 42 @Test methods
+exist in app/src/test; I did not execute them.
+
+Changed source files in 1.0.2:
+- MainActivity.kt
+- engine/lens/ProjectInspector.kt
+- engine/processing/ChatParsers.kt
+- engine/processing/ChatProcessorEngine.kt
+- engine/processing/ProcessingService.kt
+- test/ReviewFixesTest.kt (5 new tests; now 11 in this file)
+Everything else in app/src/main is unchanged from 1.0.1 (including TrainerBridge, HTML,
+TrainingCaps, StreamingLexBuilder, backup rules, manifest and build files).
+Stage 3 remains unimplemented/stubbed (MainActivity 296-320; no tryPredict/runEval/getDiff).
+
+--------------------------------------------------------------------
+1. VERIFICATION OF THE CLAIMED FIXES
+--------------------------------------------------------------------
+
+R3 & P2 — WhatsApp cursor, cancel/resume and post-flush error: FIXED [OK]
+- WhatsApp parser now tracks lastConsumedLine (header line and each continuation line) and
+  emits onMessage(msg, lastConsumedLine), instead of using the current loop lineNo
+  (ChatParsers.kt 88-125). Resume no longer skips the next message's header at a boundary.
+- On cancellation, ChatProcessorEngine flushes the pending batch and then explicitly writes
+  status=pending with fMessages/fLines (ChatProcessorEngine.kt 289-303), so an empty flush
+  after a previous committed flush does not leave status stuck at "processing".
+- New test "R3 WhatsApp 2050-message cancel and resume at batch boundary drops zero messages"
+  (ReviewFixesTest.kt): asserts parser cursor values, cancellation after 2000 messages with
+  processedLines=2004 (including continuation), resume total 2050.
+- New test "P2 post-flush parse error preserves committed batch and resumes cleanly":
+  crashes at line 2020 after 2000 committed; asserts error row is (processedLines=2000,
+  messageCount=2000) and resume totals 2050.
+- Residual (minor): the extra pending-status write is a suspend Room DAO call. If the job is
+  cancelled by cancelAndJoin (a superseding start) rather than the notification Cancel flag,
+  the coroutine may already be cancelled and skip that second write. The earlier
+  flushBatch("pending") has already persisted status pending when there was data; if the
+  flush was empty, the row can show "processing" until the new job picks it up. Since pending
+  selection includes status != "done", no data is lost and the next job processes it.
+
+R4 & P1 — Staged override add, 200 MB cap, rollback: FIXED [OK with low residual]
+- addMissingFileAndRebuild (ProjectInspector.kt 218-291) copies live overrides into a
+  staging overrides dir, writes the new file into staging with MAX_MISSING_FILE_BYTES =
+  200 MB (streaming check, 200MB cap in writeMissingFileToDir 293-334), builds lexicons in a
+  staging lex dir, and swaps overrides + lexicons together only on success.
+- On build error/cancel/size violation, staging dirs are deleted and live overrides and
+  lexicons are untouched. InvalidEngineException codes: "file_too_large" and
+  "lex_build_failed"; MainActivity.handleMissingFile maps e.errorCode via localizeError, and
+  file_too_large has Arabic/English strings (MainActivity 644-665).
+- swapDirsAtomically (ProjectInspector 591-641) performs renames with backups and restores
+  previous live dirs if any step throws. importProjectZip and switchEdition also use it.
+- Test "R4 failed addMissingFileAndRebuild leaves live overrides and lexicons untouched"
+  imports a good project, adds own_en.txt, fails to add a bad dict_ar.tsv, asserts
+  dict_ar.tsv is not live, own_en.txt is intact, and switchEdition rebuilds 3 words.
+- Low residual: "atomically" is exception-rollback, not crash/power-loss atomic across
+  three separate directory renames; a process kill between renames can still leave mixed
+  dirs. During rollback, if old.renameTo(live) fails and the fallback copy fails, old is
+  deleted anyway (ProjectInspector 633-635) - very unlikely edge.
+- Low residual: legacy public addMissingFile(exactName, input) still writes straight into
+  live overridesDir without rebuilding (used only by tests now, not MainActivity). Keep it
+  test-only or make it delegate to the staged path to avoid future misuse.
+
+R5 — ProcessingService busy and stop race: MOSTLY FIXED [OK with small residual]
+- pendingStarts is incremented synchronously in start(); _status is set active=true, pct=0
+  before startForegroundService (ProcessingService 59-81). isBusy() returns
+  status.active || pendingStarts > 0 (line 59). MainActivity guards onSelectEdition,
+  onRemoveChatFile, onClearImportedData and handleMissingFile use ProcessingService.isBusy()
+  (MainActivity 190, 238, 271, 417).
+- onStartCommand increments runGeneration, decrements pendingStarts, sets active/pct=1,
+  signals cancel to the previous job, and launches a coroutine that cancelAndJoins the
+  previous job before running the new one (ProcessingService 104-131).
+- runWork's finally hops to NonCancellable + Dispatchers.Main.immediate, checks
+  runGeneration == myGen and pendingStarts == 0, then calls stopForeground and
+  stopSelf(startId) (ProcessingService 182-190). Main-thread execution serializes this with
+  onStartCommand and stopSelf(startId) prevents an old startId from stopping a newer run.
+- New test only checks isBusy() immediately after start() and calls cancel()
+  (ReviewFixesTest "R5 ProcessingService marks busy synchronously on start"). It does not
+  exercise the stop/start race.
+- Residual (small, real): a cancel requested after start() but before the service coroutine
+  reaches "cancelFlag.set(false)" (ProcessingService 126) is erased. start() now sets status
+  active immediately, so the Cancel button can be tapped during the pending-start window;
+  cancel() sets cancelFlag, then onStartCommand/launch clears it and processing runs.
+  Fix suggestion: use a cancel generation/epoch (not a single boolean) or record a
+  cancel-requested marker for myGen that cancelFlag.set(false) must not clear.
+
+R7 — BOM stripping across readers: FIXED [OK]
+- openBomStrippedReader is used by parser selection, Telegram JSON, Generic JSON root/array,
+  JSONL fallback, WhatsApp and PlainTxt readers (ChatParsers.kt lines 42, 102, 145, 206,
+  221, 252, 318, 362-373). Helper returns BufferedReader.
+- New test "R7 strips BOM for UTF-16BE generic JSON and UTF-8 BOM JSONL" covers both
+  claimed scenarios and passes by code inspection.
+- No unaddressed BOM reader path remains in ChatParsers.kt.
+
+R6 — Release workflow: accepted as test-only per user [OK for testing]
+- .github/workflows/release.yml still builds :app:assembleDebug, generates a debug keystore
+  if missing, and publishes an APK with a fixed versionCode (1) and name.
+- Fine while testing. It is not a production release channel: rotating debug signature and
+  fixed versionCode will prevent install-over-update and debug-signed builds should not be
+  shipped to real users. Revisit before a real release.
+
+R1 & R2 — Trained-data contract and caps: user states approved [CONFIRMED BY USER; NOT CODE]
+- No Stage 3 code exists yet (unchanged stubs). TrainingCaps.kt is unchanged:
+  10,000 trained words; MAX_BIGRAMS=30,000; MAX_TRIGRAMS=20,000; scaling constants
+  TRAINED_WORD_MIN_SCALED=2, MAX=4; NGRAM_MIN_SCALED=1, MAX=12.
+- User explicitly confirmed: separate trained map (not learned), 30k bigrams / 20k
+  trigrams, scaled 2..4 words and 1..12 n-grams. Treat this as the approved R1/R2 contract.
+- Documentation mismatch: the ZIP still contains public/assets/aistudio/lens-ai-studio-prompt
+  lines 33-38 saying top 100,000 bigrams / 50,000 trigrams and loading trained_{lang}.tsv
+  into `learned`. That public copy is not compiled into the APK, but update the plan/prompt
+  before Stage 3 so AI Studio does not implement the old contract.
+
+--------------------------------------------------------------------
+2. STAGE 3 READY?
+--------------------------------------------------------------------
+
+YES. All blockers from the 1.0.1 review that were code issues (R3/P2, R4/P1, R5, R7) are
+addressed in code, with new tests for the main paths. R1/R2 are now explicitly approved
+decisions by the user. The remaining items are small hardening/documentation items that do
+not block starting Stage 3.
+
+Conditions for Stage 3 implementation (from the approved contract):
+- Separate trained store; never load trained words into `learned`; save()/trim/forget must
+  not write trained words into the user's learned file.
+- Explicit prediction-scoring consumer for trained bigrams/trigrams (and trained words),
+  with defined weights and tie-breaks; do not ship a "load only" patch that ignores n-grams.
+- Caps: 10,000 trained words per language; 30,000 bigrams / 20,000 trigrams per language;
+  min counts as defined (words >=5, n-grams >=3); scaling rules 2..4 for words and 1..12 for
+  n-grams as approved.
+- Defined TSV schemas, idempotent Dictionary.kt patch hunks, backup/restore scope, and
+  evaluation against 5% holdout that reports real top-3 Before/After numbers.
+- Keep Try Engine clearly labeled as a port of the Lens engine, not the keyboard.
+
+--------------------------------------------------------------------
+3. SMALL THINGS TO FIX ALONG THE WAY (not blockers)
+--------------------------------------------------------------------
+
+1. R5 cancel race: cancel between start() and cancelFlag.set(false) is lost. Use a cancel
+   token/generation; add a test that starts, cancels before onStartCommand coroutine runs,
+   and confirms no processing occurs.
+2. Empty-flush pending-status write when job is cancelled by a superseding start: perform
+   the pending-status update non-cancellably or via flushBatch even when batch maps are
+   empty, so status never shows "processing" without an active job.
+3. Update plan/prompt docs to the approved R1/R2 contract (separate trained map, 30k/20k,
+   scaling). Remove or ignore the stale public/assets/aistudio prompt copy.
+4. swapDirsAtomically: document that it is rollback-on-exception, not crash-atomic; on
+   rollback copy failure, do not delete the only old copy.
+5. Make legacy addMissingFile use staging or mark it test-only; add tests for
+   file_too_large (201 MB boundary or a smaller injectable limit) and cancel during
+   addMissingFileAndRebuild.
+6. Service tests: add a Robolectric/lifecycle test for start-during-finish and remove/clear
+   during pending start, beyond the immediate isBusy assertion.
+7. R6 remains test-only workflow; switch to a persistent release key + incremented
+   versionCode when real distribution starts.
+
+--------------------------------------------------------------------
+4. WHAT I DID NOT VERIFY
+--------------------------------------------------------------------
+
+- I did not run Gradle/Robolectric tests, compile, or install any APK; the user's 42/42
+  and compile success are reported, not independently reproduced. I counted 42 @Test
+  methods in app/src/test.
+- I did not test on Android 17 device/emulator, SAF, foreground service timing, or real
+  500k-message WhatsApp/Telegram/JSONL exports.
+- Runtime behavior of My new-residual scenarios (cancel-before-launch, crash mid-swap,
+  empty-flush coroutine cancellation) is from code reading only.
+- No real secrets/keys/passwords found in the reviewed source; public/assets/aistudio
+  contains the old prompt/review text and an Android SDK license artifact, not app code.
+
+--------------------------------------------------------------------
+5. VERDICT
+--------------------------------------------------------------------
+
+START STAGE 3. 1.0.2 fixes the remaining 1.0.1 code blockers and adds regression tests for
+the important resume/staging paths. Carry the small cancel-race and pending-status hardening
+items into Stage 3, and update the written Stage 3 contract to the approved R1/R2 values
+before implementation.

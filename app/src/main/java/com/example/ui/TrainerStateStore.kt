@@ -213,6 +213,49 @@ class TrainerStateStore(context: Context) {
         }
     }
 
+    fun saveTrainingSummary(
+        dryRun: Boolean,
+        wordsAdded: Int,
+        bigramsAdded: Int,
+        trigramsAdded: Int,
+        loadMs: Long,
+        heapDeltaBytes: Long,
+        evalTotal: Int,
+        beforeTop1Pct: Double,
+        beforeTop3Pct: Double,
+        afterTop1Pct: Double,
+        afterTop3Pct: Double,
+        hasBackup: Boolean
+    ) {
+        synchronized(this) {
+            val state = loadRawState()
+            state.put("hasBackup", hasBackup)
+            if (!dryRun) state.put("hasTrainedOutput", true)
+            state.put("lastTrainingSummary", JSONObject().apply {
+                put("dryRun", dryRun)
+                put("words", wordsAdded)
+                put("bigrams", bigramsAdded)
+                put("trigrams", trigramsAdded)
+                put("loadMs", loadMs)
+                put("heapDeltaBytes", heapDeltaBytes)
+                put("evalTotal", evalTotal)
+                put("beforeTop1", String.format(Locale.US, "%.1f", beforeTop1Pct))
+                put("beforeTop3", String.format(Locale.US, "%.1f", beforeTop3Pct))
+                put("afterTop1", String.format(Locale.US, "%.1f", afterTop1Pct))
+                put("afterTop3", String.format(Locale.US, "%.1f", afterTop3Pct))
+            })
+            saveRawState(state)
+        }
+    }
+
+    fun setHasBackup(hasBackup: Boolean) {
+        synchronized(this) {
+            val state = loadRawState()
+            state.put("hasBackup", hasBackup)
+            saveRawState(state)
+        }
+    }
+
     fun buildStateJson(workJson: JSONObject? = null): String = synchronized(this) {
         val state = loadRawState()
         state.put("lang", language)

@@ -24,15 +24,23 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.data.TrainerDatabase
+import com.example.engine.export.DictionaryPatcher
+import com.example.engine.export.ExportManager
 import com.example.engine.io.SafeZipExtractor
+import com.example.engine.lens.LexBuilder
 import com.example.engine.lens.LexReader
 import com.example.engine.lens.ProjectInspector
 import com.example.engine.lens.StreamingLexBuilder
+import com.example.engine.port.EnginePort
+import com.example.engine.port.TrainedLexiconStore
 import com.example.engine.processing.ChatImporter
 import com.example.engine.processing.ProcessingService
+import com.example.engine.train.BackupManager
 import com.example.engine.train.TrainingCaps
+import com.example.engine.train.TrainingEngine
 import com.example.ui.TrainerBridge
 import com.example.ui.TrainerStateStore
+import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +57,8 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     private lateinit var inspector: ProjectInspector
     private lateinit var database: TrainerDatabase
     private lateinit var chatImporter: ChatImporter
+    private lateinit var trainedDir: File
+    private lateinit var backupManager: BackupManager
 
     private val workCancelled = AtomicBoolean(false)
     private var workActive = false
@@ -91,6 +101,12 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         }
     }
 
+    private val exportZipLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        if (uri != null) handleExportZip(uri)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,6 +124,11 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         chatImporter = ChatImporter(
             chatsDir = File(filesDir, "imported_chats"),
             database = database
+        )
+        trainedDir = File(filesDir, "trained_output")
+        backupManager = BackupManager(
+            backupsDir = File(filesDir, "trained_backups"),
+            activeDir = trainedDir
         )
 
         val isDark = resolveIsDark()
@@ -294,7 +315,68 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onStartTraining(dryRun: Boolean) {
-        pushError(localizeError("stage3_training"))
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        workCancelled.set(false)
+        workActive = true
+        pushWork(true, 5, "training", if (dryRun) "DRY RUN" else "REAL")
+        lifecycleScope.launch {
+            try {
+                val seedFiles = withContext(Dispatchers.IO) {
+                    collectProjectSeedFiles()
+                }
+                val engine = TrainingEngine(
+                    database = database,
+                    lexDir = File(noBackupFilesDir, "lex"),
+                    projectSeedFiles = seedFiles,
+                    activeOutDir = trainedDir,
+                    backupManager = backupManager
+                )
+                val result = withContext(Dispatchers.IO) {
+                    engine.run(
+                        dryRun = dryRun,
+                        isCancelled = { workCancelled.get() },
+                        onProgress = { pct, detail -> pushWork(true, pct, "training", detail) }
+                    )
+                }
+                if (result.cancelled) {
+                    pushWork(false, 0, "cancelled", "")
+                } else {
+                    stateStore.saveTrainingSummary(
+                        dryRun = result.dryRun,
+                        wordsAdded = result.wordsAdded,
+                        bigramsAdded = result.bigramsAdded,
+                        trigramsAdded = result.trigramsAdded,
+                        loadMs = result.totalLoadMs,
+                        heapDeltaBytes = result.totalHeapDeltaBytes,
+                        evalTotal = result.totalEvalAfter.total,
+                        beforeTop1Pct = result.totalEvalBefore.top1Rate,
+                        beforeTop3Pct = result.totalEvalBefore.top3Rate,
+                        afterTop1Pct = result.totalEvalAfter.top1Rate,
+                        afterTop3Pct = result.totalEvalAfter.top3Rate,
+                        hasBackup = backupManager.latestManifest() != null
+                    )
+                    refreshDatabaseSummary()
+                    pushWork(false, 100, "done", "")
+                    val summaryJson = JSONObject().apply {
+                        put("dryRun", result.dryRun)
+                        put("words", result.wordsAdded)
+                        put("bigrams", result.bigramsAdded)
+                        put("trigrams", result.trigramsAdded)
+                        put("loadMs", result.totalLoadMs)
+                        put("heapDeltaBytes", result.totalHeapDeltaBytes)
+                    }
+                    evalJs("window.Lens&&window.Lens.done($summaryJson)")
+                }
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("training_failed"))
+            } finally {
+                workActive = false
+            }
+        }
     }
 
     override fun onCancelTraining() {
@@ -309,15 +391,134 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onRestoreBackup() {
-        pushError(localizeError("stage3_backup"))
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { backupManager.restoreLatest() }
+                stateStore.setHasBackup(backupManager.latestManifest() != null)
+                pushState()
+                pushError(localizeError("backup_restored"))
+            } catch (_: Throwable) {
+                pushError(localizeError("backup_missing"))
+            }
+        }
     }
 
     override fun onExportEngine() {
-        pushError(localizeError("stage3_export"))
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        if (!trainedDir.isDirectory || trainedDir.listFiles().isNullOrEmpty()) {
+            pushError(localizeError("export_no_training"))
+            return
+        }
+        runOnUiThread {
+            exportZipLauncher.launch("lens-trained-export.zip")
+        }
     }
 
     override fun onTryEngine() {
-        pushError(localizeError("stage3_try"))
+        evalJs("window.Lens&&window.Lens.nav&&window.Lens.nav('try')")
+    }
+
+    override fun onTryPredict(lang: String, prefix: String, prev2: String, prev: String) {
+        lifecycleScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                val safeLang = if (lang == "ar" || lang == "en") lang else "ar"
+                val lexFile = File(File(noBackupFilesDir, "lex"), "lex_$safeLang.bin")
+                val lex = if (lexFile.isFile) LexReader.map(lexFile) else LexReader(ByteBuffer.wrap(LexBuilder(safeLang).build()))
+                val seedFile = collectProjectSeedFiles()[safeLang]?.takeIf { it.isFile }
+                val baseSeed = if (seedFile != null) TrainedLexiconStore.loadSeedTsv(safeLang, seedFile) else TrainedLexiconStore.SeedData()
+                val beforeOverlay = TrainedLexiconStore(safeLang, seedBigrams = baseSeed.bigrams, seedTrigrams = baseSeed.trigrams, seedWords = baseSeed.words)
+                val afterOverlay = if (trainedDir.isDirectory) TrainedLexiconStore.loadFromDir(safeLang, trainedDir) else beforeOverlay
+
+                val beforePort = EnginePort(safeLang, lex, beforeOverlay)
+                val afterPort = EnginePort(safeLang, lex, afterOverlay)
+                val beforeList = if (prefix.isBlank()) beforePort.predictions(prev.ifBlank { null }, 3, prev2.ifBlank { null }) else beforePort.candidates(prefix, prev.ifBlank { null }, 3, prev2.ifBlank { null })
+                val afterList = if (prefix.isBlank()) afterPort.predictions(prev.ifBlank { null }, 3, prev2.ifBlank { null }) else afterPort.candidates(prefix, prev.ifBlank { null }, 3, prev2.ifBlank { null })
+                JSONObject().apply {
+                    put("lang", safeLang)
+                    put("before", JSONArray(beforeList))
+                    put("after", JSONArray(afterList))
+                    put("hasTrained", File(trainedDir, "trained_$safeLang.tsv").isFile || File(trainedDir, "seed_$safeLang.tsv").isFile)
+                }
+            }
+            evalJs("window.Lens&&window.Lens.tryResult&&window.Lens.tryResult($payload)")
+        }
+    }
+
+    override fun onRunEval() {
+        lifecycleScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                val dao = database.dao()
+                val samples = dao.getHoldoutSamples(limit = 5_000)
+                val seedFiles = collectProjectSeedFiles()
+                val langs = samples.map { it.lang }.distinct().ifEmpty { listOf("ar", "en") }
+
+                var bTotal = 0; var b1 = 0; var b3 = 0
+                var aTotal = 0; var a1 = 0; var a3 = 0
+                val perLang = JSONArray()
+                for (lang in langs) {
+                    val lexFile = File(File(noBackupFilesDir, "lex"), "lex_$lang.bin")
+                    val lex = if (lexFile.isFile) LexReader.map(lexFile) else LexReader(ByteBuffer.wrap(LexBuilder(lang).build()))
+                    val origSeed = seedFiles[lang]?.takeIf { it.isFile }?.let { TrainedLexiconStore.loadSeedTsv(lang, it) } ?: TrainedLexiconStore.SeedData()
+                    val before = EnginePort(lang, lex, TrainedLexiconStore(lang, seedBigrams = origSeed.bigrams, seedTrigrams = origSeed.trigrams, seedWords = origSeed.words)).evaluate(samples)
+                    val afterOverlay = if (trainedDir.isDirectory) TrainedLexiconStore.loadFromDir(lang, trainedDir) else TrainedLexiconStore(lang, seedBigrams = origSeed.bigrams, seedTrigrams = origSeed.trigrams, seedWords = origSeed.words)
+                    val after = EnginePort(lang, lex, afterOverlay).evaluate(samples)
+                    bTotal += before.total; b1 += before.top1Hits; b3 += before.top3Hits
+                    aTotal += after.total; a1 += after.top1Hits; a3 += after.top3Hits
+                    if (before.total > 0) {
+                        perLang.put(JSONObject().apply {
+                            put("lang", lang.uppercase(Locale.US))
+                            put("total", before.total)
+                            put("beforeTop1", String.format(Locale.US, "%.1f", before.top1Rate))
+                            put("beforeTop3", String.format(Locale.US, "%.1f", before.top3Rate))
+                            put("afterTop1", String.format(Locale.US, "%.1f", after.top1Rate))
+                            put("afterTop3", String.format(Locale.US, "%.1f", after.top3Rate))
+                        })
+                    }
+                }
+                val bEval = EnginePort.EvalResult(bTotal, b1, b3)
+                val aEval = EnginePort.EvalResult(aTotal, a1, a3)
+                JSONObject().apply {
+                    put("total", bTotal)
+                    put("beforeTop1", String.format(Locale.US, "%.1f", bEval.top1Rate))
+                    put("beforeTop3", String.format(Locale.US, "%.1f", bEval.top3Rate))
+                    put("afterTop1", String.format(Locale.US, "%.1f", aEval.top1Rate))
+                    put("afterTop3", String.format(Locale.US, "%.1f", aEval.top3Rate))
+                    put("perLang", perLang)
+                }
+            }
+            evalJs("window.Lens&&window.Lens.evalResult&&window.Lens.evalResult($payload)")
+        }
+    }
+
+    override fun onGetDiff() {
+        lifecycleScope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                val dictFile = findProjectDictionaryFile()
+                if (dictFile == null || !dictFile.isFile) {
+                    JSONObject().apply {
+                        put("found", false)
+                        put("diff", "")
+                        put("hunks", 0)
+                    }
+                } else {
+                    val res = DictionaryPatcher.patch(dictFile.readText(Charsets.UTF_8))
+                    JSONObject().apply {
+                        put("found", true)
+                        put("diff", res.unifiedDiff)
+                        put("hunks", res.appliedHunks)
+                        put("alreadyPatched", res.alreadyPatched)
+                    }
+                }
+            }
+            evalJs("window.Lens&&window.Lens.diffResult&&window.Lens.diffResult($payload)")
+        }
     }
 
     override fun onSetOption(key: String, value: Boolean) {
@@ -657,12 +858,61 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "invalid_chat_files" -> if (ar) "لا توجد ملفات TXT أو JSON أو ZIP صالحة." else "No valid TXT, JSON, or ZIP chat files were found."
             "import_failed" -> if (ar) "تعذر استيراد ملفات المحادثات." else "Could not import the selected chat files."
             "busy_processing" -> if (ar) "المعالجة شغالة حاليًا. الغيها الأول قبل الحذف أو المسح." else "Processing is running. Cancel it first before removing or clearing files."
-            "stage3_training" -> if (ar) "تنفيذ التدريب وحفظ النتائج يتبع المرحلة الثالثة." else "Running training belongs to Stage 3."
-            "stage3_backup" -> if (ar) "استعادة النسخة الاحتياطية تتبع المرحلة الثالثة." else "Backup restore belongs to Stage 3."
-            "stage3_export" -> if (ar) "تصدير ملفات التدريب وفرق التعديل يتبع المرحلة الثالثة." else "Exporting trained files and diff belongs to Stage 3."
-            "stage3_try" -> if (ar) "اختبار المحرك قبل وبعد يتبع المرحلة الثالثة." else "Try the engine and Before/After test belong to Stage 3."
+            "training_failed" -> if (ar) "تعذر إكمال التدريب. لم تتغير ملفاتك السابقة." else "Could not finish training. Previous files are unchanged."
+            "backup_restored" -> if (ar) "تمت استعادة النسخة الاحتياطية والتحقق منها." else "Backup restored and checksum-verified."
+            "backup_missing" -> if (ar) "لا توجد نسخة احتياطية صالحة للاستعادة." else "No valid backup snapshot is available to restore."
+            "export_no_training" -> if (ar) "نفّذ تدريب فعلي (ليس Dry Run) أولًا قبل التصدير." else "Run a real training pass (not Dry Run) before exporting."
+            "export_ok" -> if (ar) "تم تصدير حزمة التدريب والفرق بنجاح." else "Exported the trained bundle and patch diff."
+            "export_failed" -> if (ar) "تعذر تصدير ملف ZIP." else "Could not export the ZIP bundle."
             else -> if (ar) "تعذر قراءة الملف. تأكد أنه ملف ZIP سليم." else "Could not read the file. Make sure it is a valid ZIP."
         }
+    }
+
+    private fun handleExportZip(uri: Uri) {
+        lifecycleScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val dictFile = findProjectDictionaryFile()
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        ExportManager.writeExportZip(
+                            output = out,
+                            trainedDir = trainedDir,
+                            dictionaryFile = dictFile
+                        )
+                    } ?: error("open_out_failed")
+                }
+                pushError("${localizeError("export_ok")} (${summary.entryNames.size})")
+            } catch (_: Throwable) {
+                pushError(localizeError("export_failed"))
+            }
+        }
+    }
+
+    private fun collectProjectSeedFiles(): Map<String, File> {
+        val out = LinkedHashMap<String, File>()
+        val projectDir = File(filesDir, "engine_project")
+        val overridesDir = File(filesDir, "engine_overrides")
+        if (projectDir.isDirectory) {
+            for (f in projectDir.walkTopDown().filter { it.isFile && it.name.startsWith("seed_") && it.name.endsWith(".tsv") }) {
+                val lang = f.name.removePrefix("seed_").removeSuffix(".tsv")
+                out.putIfAbsent(lang, f)
+            }
+        }
+        if (overridesDir.isDirectory) {
+            for (f in overridesDir.walkTopDown().filter { it.isFile && it.name.startsWith("seed_") && it.name.endsWith(".tsv") }) {
+                val lang = f.name.removePrefix("seed_").removeSuffix(".tsv")
+                out[lang] = f
+            }
+        }
+        return out
+    }
+
+    private fun findProjectDictionaryFile(): File? {
+        val overrides = File(filesDir, "engine_overrides/Dictionary.kt")
+        if (overrides.isFile) return overrides
+        val projectDir = File(filesDir, "engine_project")
+        if (!projectDir.isDirectory) return null
+        return projectDir.walkTopDown().firstOrNull { it.isFile && it.name == "Dictionary.kt" }
     }
 
     private fun resolveIsDark(): Boolean = when (stateStore.theme) {

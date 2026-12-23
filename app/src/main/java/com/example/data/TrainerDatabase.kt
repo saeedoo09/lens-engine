@@ -154,6 +154,21 @@ interface TrainerDao {
     @Query("SELECT word FROM word_counts WHERE lang = :lang AND count >= :minCount ORDER BY count DESC, word ASC LIMIT :limit")
     suspend fun sampleEligibleWords(lang: String, minCount: Int = 5, limit: Int = 10_000): List<String>
 
+    @Query("SELECT * FROM word_counts WHERE lang = :lang AND count >= :minCount ORDER BY count DESC, word ASC LIMIT :limit")
+    suspend fun getTopWords(lang: String, minCount: Int = 5, limit: Int = 10_000): List<WordCountEntity>
+
+    @Query("SELECT * FROM bigram_counts WHERE lang = :lang AND count >= :minCount ORDER BY count DESC, prev ASC, next ASC LIMIT :limit")
+    suspend fun getTopBigrams(lang: String, minCount: Int = 3, limit: Int = 30_000): List<BigramCountEntity>
+
+    @Query("SELECT * FROM trigram_counts WHERE lang = :lang AND count >= :minCount ORDER BY count DESC, prev2 ASC, prev ASC, next ASC LIMIT :limit")
+    suspend fun getTopTrigrams(lang: String, minCount: Int = 3, limit: Int = 20_000): List<TrigramCountEntity>
+
+    @Query("SELECT * FROM holdout_samples ORDER BY id ASC LIMIT :limit")
+    suspend fun getHoldoutSamples(limit: Int = 5_000): List<HoldoutSampleEntity>
+
+    @Query("SELECT * FROM holdout_samples WHERE lang = :lang ORDER BY id ASC LIMIT :limit")
+    suspend fun getHoldoutByLang(lang: String, limit: Int = 5_000): List<HoldoutSampleEntity>
+
     @Query("SELECT COUNT(*) FROM holdout_samples")
     suspend fun countHoldout(): Int
 

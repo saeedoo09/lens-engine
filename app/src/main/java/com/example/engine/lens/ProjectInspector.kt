@@ -589,6 +589,7 @@ class ProjectInspector(
         return byName
     }
 
+    /** Rollback-on-exception swap (not power-loss atomic across multiple filesystem renames). */
     private fun swapDirsAtomically(pairs: List<Pair<File, File>>) {
         val backups = ArrayList<Triple<File, File, Boolean>>(pairs.size)
         try {
@@ -618,8 +619,8 @@ class ProjectInspector(
                 live.deleteRecursively()
                 if (hadLive && old.exists()) {
                     if (!old.renameTo(live)) {
-                        runCatching { old.copyRecursively(live, overwrite = true) }
-                        old.deleteRecursively()
+                        val copied = runCatching { old.copyRecursively(live, overwrite = true) }.getOrDefault(false)
+                        if (copied) old.deleteRecursively()
                     }
                 }
             }

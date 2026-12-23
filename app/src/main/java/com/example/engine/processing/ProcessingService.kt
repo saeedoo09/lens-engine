@@ -52,7 +52,8 @@ class ProcessingService : Service() {
 
         private val _status = MutableStateFlow(LiveStatus())
         val status: StateFlow<LiveStatus> = _status
-        private val cancelFlag = AtomicBoolean(false)
+        private val cancelEpoch = AtomicInteger(0)
+        @Volatile private var pendingStartEpoch = 0
         private val runGeneration = AtomicInteger(0)
         private val pendingStarts = AtomicInteger(0)
 
@@ -63,6 +64,7 @@ class ProcessingService : Service() {
                 action = ACTION_START
                 putExtra(EXTRA_RESET, resetFirst)
             }
+            pendingStartEpoch = cancelEpoch.get()
             pendingStarts.incrementAndGet()
             _status.value = LiveStatus(active = true, pct = 0, stage = "processing_chats")
             try {
@@ -81,7 +83,7 @@ class ProcessingService : Service() {
         }
 
         fun cancel() {
-            cancelFlag.set(true)
+            cancelEpoch.incrementAndGet()
         }
     }
 
@@ -98,7 +100,7 @@ class ProcessingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
-                cancelFlag.set(true)
+                cancelEpoch.incrementAndGet()
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -113,25 +115,42 @@ class ProcessingService : Service() {
                 }
                 val previous = job
                 val myGen = runGeneration.incrementAndGet()
+                val myCancelEpoch = pendingStartEpoch
                 pendingStarts.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
                 _status.value = LiveStatus(active = true, pct = 1, stage = "processing_chats")
                 // Signal any active job to stop so this new command (especially reset) runs serially
-                if (previous?.isActive == true) {
-                    cancelFlag.set(true)
+                val prevWasActive = previous?.isActive == true
+                if (prevWasActive) {
+                    cancelEpoch.incrementAndGet()
+                }
+                val effectiveCancelEpoch = if (prevWasActive && myCancelEpoch < cancelEpoch.get()) {
+                    // Preserve any cancel requested BEFORE this command started; only ignore our own superseding bump
+                    cancelEpoch.get()
+                } else {
+                    myCancelEpoch
                 }
                 job = scope.launch {
                     previous?.cancelAndJoin()
                     // Only proceed if a newer command hasn't already superseded this one
                     if (runGeneration.get() != myGen) return@launch
-                    cancelFlag.set(false)
-                    runWork(resetFirst, lang, myGen, startId)
+                    if (cancelEpoch.get() != effectiveCancelEpoch) {
+                        _status.value = LiveStatus(active = false, pct = 0, stage = "cancelled", cancelled = true)
+                        withContext(NonCancellable + Dispatchers.Main.immediate) {
+                            if (runGeneration.get() == myGen && pendingStarts.get() == 0) {
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf(startId)
+                            }
+                        }
+                        return@launch
+                    }
+                    runWork(resetFirst, lang, myGen, effectiveCancelEpoch, startId)
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runWork(resetFirst: Boolean, lang: String, myGen: Int, startId: Int) {
+    private suspend fun runWork(resetFirst: Boolean, lang: String, myGen: Int, myCancelEpoch: Int, startId: Int) {
         val store = TrainerStateStore(this)
         val options = TextProcessor.Options(
             cleanText = store.getOption("cleanText", true),
@@ -147,7 +166,7 @@ class ProcessingService : Service() {
             engine.processAll(
                 options = options,
                 resetFirst = resetFirst,
-                isCancelled = { cancelFlag.get() || runGeneration.get() != myGen },
+                isCancelled = { cancelEpoch.get() != myCancelEpoch || runGeneration.get() != myGen },
                 onProgress = { pct, fileName, msgs ->
                     if (runGeneration.get() != myGen) return@processAll
                     val detail = "$fileName · $msgs"
@@ -162,7 +181,7 @@ class ProcessingService : Service() {
                 }
             )
             if (runGeneration.get() == myGen) {
-                val cancelled = cancelFlag.get()
+                val cancelled = cancelEpoch.get() != myCancelEpoch
                 _status.value = LiveStatus(
                     active = false,
                     pct = if (cancelled) 0 else 100,
@@ -230,7 +249,7 @@ class ProcessingService : Service() {
     }
 
     override fun onDestroy() {
-        cancelFlag.set(true)
+        cancelEpoch.incrementAndGet()
         scope.cancel()
         super.onDestroy()
     }

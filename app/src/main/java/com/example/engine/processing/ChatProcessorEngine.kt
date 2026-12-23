@@ -2,6 +2,8 @@ package com.example.engine.processing
 
 import com.example.data.ImportedFileEntity
 import com.example.data.TrainerDatabase
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.Charset
 
@@ -288,17 +290,19 @@ class ChatProcessorEngine(
 
                     if (isCancelled()) {
                         flushBatch("pending")
-                        dao.updateFileProgress(
-                            id = fileEntity.id,
-                            status = "pending",
-                            messages = fMessages,
-                            dups = fDups,
-                            words = fWords,
-                            pairs = fPairs,
-                            lines = fLines,
-                            encoding = charset.name(),
-                            errorCode = null
-                        )
+                        withContext(NonCancellable) {
+                            dao.updateFileProgress(
+                                id = fileEntity.id,
+                                status = "pending",
+                                messages = fMessages,
+                                dups = fDups,
+                                words = fWords,
+                                pairs = fPairs,
+                                lines = fLines,
+                                encoding = charset.name(),
+                                errorCode = null
+                            )
+                        }
                         break
                     }
 
