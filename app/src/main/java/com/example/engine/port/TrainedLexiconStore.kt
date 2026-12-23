@@ -26,7 +26,9 @@ class TrainedLexiconStore(
         val trigrams: Map<String, Map<String, Int>> = emptyMap(),
         val words: Set<String> = emptySet(),
         val rawBigramKeys: Set<Pair<String, String>> = emptySet(),
-        val rawTrigramKeys: Set<Triple<String, String, String>> = emptySet()
+        val rawTrigramKeys: Set<Triple<String, String, String>> = emptySet(),
+        val normBigramKeys: Set<Pair<String, String>> = emptySet(),
+        val normTrigramKeys: Set<Triple<String, String, String>> = emptySet()
     )
 
     companion object {
@@ -38,6 +40,24 @@ class TrainedLexiconStore(
             val seedFile = File(dir, "seed_$lang.tsv")
             val words = if (trainedFile.isFile) loadTrainedWordsTsv(trainedFile) else emptyMap()
             val seed = if (seedFile.isFile) loadSeedTsv(lang, seedFile) else SeedData()
+            return TrainedLexiconStore(
+                lang = lang,
+                trainedWords = words,
+                seedBigrams = seed.bigrams,
+                seedTrigrams = seed.trigrams,
+                seedWords = seed.words
+            )
+        }
+
+        /**
+         * Loads trained output from [dir], falling back to [fallbackSeed] for seed n-grams whenever
+         * `seed_{lang}.tsv` has not been trained for [lang] yet (prevents Before vs empty-After bias).
+         */
+        fun loadFromDirWithFallback(lang: String, dir: File, fallbackSeed: SeedData): TrainedLexiconStore {
+            val trainedFile = File(dir, "trained_$lang.tsv")
+            val seedFile = File(dir, "seed_$lang.tsv")
+            val words = if (trainedFile.isFile) loadTrainedWordsTsv(trainedFile) else emptyMap()
+            val seed = if (seedFile.isFile) loadSeedTsv(lang, seedFile) else fallbackSeed
             return TrainedLexiconStore(
                 lang = lang,
                 trainedWords = words,
@@ -75,6 +95,8 @@ class TrainedLexiconStore(
             val words = HashSet<String>()
             val rawBi = HashSet<Pair<String, String>>()
             val rawTri = HashSet<Triple<String, String, String>>()
+            val normBi = HashSet<Pair<String, String>>()
+            val normTri = HashSet<Triple<String, String, String>>()
             input.bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (raw in lines) {
                     val line = raw.removePrefix("\uFEFF")
@@ -89,11 +111,16 @@ class TrainedLexiconStore(
                         if (a0 != START) words += a0
                         words += b0
                         rawBi += p[0] to p[1]
+                        normBi += ck to b0
                     } else if (p.size == 4) {
                         val c = p[3].toIntOrNull() ?: 1
-                        val k = "${Norm.of(lang, p[0])} ${Norm.of(lang, p[1])}"
+                        val a0 = Norm.of(lang, p[0])
+                        val b0 = Norm.of(lang, p[1])
+                        val c0 = Norm.of(lang, p[2])
+                        val k = "$a0 $b0"
                         trigrams.getOrPut(k) { HashMap() }.merge(p[2], c) { a, b -> maxOf(a, b) }
                         rawTri += Triple(p[0], p[1], p[2])
+                        normTri += Triple(a0, b0, c0)
                     }
                 }
             }
@@ -102,7 +129,9 @@ class TrainedLexiconStore(
                 trigrams = trigrams,
                 words = words,
                 rawBigramKeys = rawBi,
-                rawTrigramKeys = rawTri
+                rawTrigramKeys = rawTri,
+                normBigramKeys = normBi,
+                normTrigramKeys = normTri
             )
         }
 

@@ -127,23 +127,24 @@ const histView=()=>{
 
 let tryLang='ar',tryP2='',tryP1='',tryPx='',tryData=null,evalData=null,diffData=null;
 const tryView=()=>{
-  const disclaimer=card(`<small class="mu">${t('تنبيه: هذه محاكاة مطابقة لمنطق محرك Lens وليست تطبيق لوحة المفاتيح نفسه.','Note: this is a port of the Lens engine scoring logic, not the keyboard itself.')}</small>`);
+  const disclaimer=card(`<small class="mu">${t('تنبيه: هذه محاكاة لمنطق توقع الكلمة التالية في Lens وليست لوحة المفاتيح نفسها. إكمال البدايات تقريبي بدون تصحيح الأخطاء الإملائية.','Note: port of Lens next-word scoring, not the keyboard itself. Prefix suggestions are an approximation without edit-distance typo fixes.')}</small>`);
   const langRow=row(t('اللغة','Language'),`<span class="meta"><button class="${tryLang==='ar'?'p':''}" style="width:auto;margin:0" onclick="tryLang='ar';runTry()">AR</button><button class="${tryLang==='en'?'p':''}" style="width:auto;margin:0" onclick="tryLang='en';runTry()">EN</button></span>`);
   const form=card(langRow
     +`<small class="mu">${t('الكلمة قبل السابقة (اختياري)','Prev 2 word (optional)')}</small><input id="tp2" type="text" value="${esc(tryP2)}" oninput="tryP2=this.value" placeholder="${t('مثال: ان','e.g. see')}">`
     +`<small class="mu">${t('الكلمة السابقة','Previous word')}</small><input id="tp1" type="text" value="${esc(tryP1)}" oninput="tryP1=this.value" placeholder="${t('مثال: شاء','e.g. you')}">`
     +`<small class="mu">${t('بداية الكلمة الحالية (اختياري)','Current prefix (optional)')}</small><input id="tpx" type="text" value="${esc(tryPx)}" oninput="tryPx=this.value" placeholder="${t('اتركه فارغًا لتوقع الكلمة التالية','Leave empty for next-word prediction')}">`
     +btn(t('عرض التوقعات (قبل / بعد)','Predict (Before / After)'),"runTry()"));
-  const boxes=tryData?`<div class="g">${card(`<small class="mu">${t('قبل التدريب','Before')}</small><div style="margin-top:6px">${(tryData.before||[]).length?tryData.before.map(w=>`<span class="chip">${esc(w)}</span>`).join(''):`<small class="mu">—</small>`}</div>`)}${card(`<small class="mu">${t('بعد التدريب','After')}</small><div style="margin-top:6px">${(tryData.after||[]).length?tryData.after.map(w=>`<span class="chip">${esc(w)}</span>`).join(''):`<small class="mu">—</small>`}</div>`)}</div>`:'';
+  const boxes=tryData?`<div class="g">${card(`<small class="mu">${t('قبل التدريب','Before')}</small><div style="margin-top:6px">${(tryData.before||[]).length?tryData.before.map(w=>`<span class="chip">${esc(w)}</span>`).join(''):`<small class="mu">—</small>`}</div>`)}${card(`<small class="mu">${t('بعد التدريب','After')}${tryData.hasTrained?'':` (${t('الأصل','base')})`}</small><div style="margin-top:6px">${(tryData.after||[]).length?tryData.after.map(w=>`<span class="chip">${esc(w)}</span>`).join(''):`<small class="mu">—</small>`}</div>`)}</div>`:'';
   const evCard=card(`<b>${t('تقييم عينة الاختبار (5% Holdout)','Holdout Evaluation (5%)')}</b>`
-    +(evalData?(evalData.total?row(t('عدد العينات','Samples'),`<b>${fmtN(evalData.total)}</b>`)+row(t('دقة Top-1 (قبل / بعد)','Top-1 (Before / After)'),`<b>${esc(evalData.beforeTop1)}% → ${esc(evalData.afterTop1)}%</b>`)+row(t('دقة Top-3 (قبل / بعد)','Top-3 (Before / After)'),`<b>${esc(evalData.beforeTop3)}% → ${esc(evalData.afterTop3)}%</b>`):`<p class="mu">${t('لا توجد عينات Holdout بعد.','No holdout samples yet.')}</p>`):'')
+    +(evalData?(evalData.total?row(t('العينات المقيمة / الكلية','Sampled / Total'),`<b>${fmtN(evalData.total)} / ${fmtN(evalData.availableTotal||evalData.total)}</b>`)+row(t('دقة Top-1 (قبل / بعد)','Top-1 (Before / After)'),`<b>${esc(evalData.beforeTop1)}% → ${esc(evalData.afterTop1)}%</b>`)+row(t('دقة Top-3 (قبل / بعد)','Top-3 (Before / After)'),`<b>${esc(evalData.beforeTop3)}% → ${esc(evalData.afterTop3)}%</b>`):`<p class="mu">${t('لا توجد عينات Holdout بعد.','No holdout samples yet.')}</p>`):'')
     +btn(t('تشغيل التقييم','Run evaluation'),"call('runEval')"));
   return disclaimer+form+boxes+evCard;
 };
 const diffView=()=>{
   if(!diffData)return empty(t('جاري تحميل فرق التعديل لملف Dictionary.kt...','Loading Dictionary.kt diff...'));
   if(!diffData.found)return empty(t('لم يتم العثور على Dictionary.kt في المشروع المستورد.','Dictionary.kt was not found in the imported project.'));
-  return card(row(t('عدد المقاطع المعدّلة','Patched hunks'),`<b>${fmtN(diffData.hunks||0)}</b>`)+`<small class="mu">${t('خريطة trained منفصلة تمامًا عن learned ولا تمس ملفات المستخدم.','Separate trained map — never mixed into learned or saved back.')}</small>`)
+  if(diffData.unsupported)return card(`<b class="warn">${t('إصدار Dictionary.kt غير مدعوم','Unsupported Dictionary.kt version')}</b><p class="mu">${t('تطابق','Matched')} ${fmtN(diffData.hunks||0)} / ${fmtN(diffData.expectedHunks||14)}. ${t('تم إيقاف التصدير لتجنب تعديل ناقص.','Export is blocked to prevent a partial patch.')}</p>`);
+  return card(row(t('عدد المقاطع المعدّلة','Patched hunks'),`<b>${fmtN(diffData.hunks||0)} / 14</b>`)+`<small class="mu">${t('خريطة trained منفصلة تمامًا عن learned ولا تمس ملفات المستخدم.','Separate trained map — never mixed into learned or saved back.')}</small>`)
     +card(`<pre class="diff">${esc(diffData.diff||t('مُعدّل مسبقًا بدون فروق.','Already patched — no changes.'))}</pre>`);
 };
 const runTry=()=>{
@@ -164,7 +165,7 @@ const S={
 home:['الرئيسية','Dashboard',()=>card(row(t('حالة المحرك','Engine status'),`<b>${D.engine?esc(D.engine):t('غير متصل','Not connected')}</b>`)+btn(t('اختيار ملف المحرك','Choose engine ZIP'),'pick()'))+`<div class="g">${stat(t('الكلمات','Words'),'—','words')+stat(t('الأزواج','Word Pairs'),'—','pairs')+stat(t('اللغات','Languages'),'—','langCount')+stat(t('آخر تدريب','Last training'),'—','lastTraining')}</div>`+card(go('exp',t('مستكشف المحرك','Engine Explorer'))+go('langs',t('إحصائيات اللغات','Language Statistics')))],
 imp:['استيراد المحادثات','Import',impView],
 proc:['معالجة البيانات','Data Processing',()=>card([['cleanText','تنظيف النصوص','Clean text'],['removeEmpty','إزالة الفارغ','Remove empty'],['removeDuplicates','إزالة المكرر','Remove duplicates'],['keepDiacritics','الحفاظ على التشكيل','Keep diacritics']].map(x=>row(t(x[1],x[2]),sw(OPT[x[0]],`setOpt('${x[0]}',this.checked)`))).join('')+((D.importedFiles&&D.importedFiles.length)?btn(t('إعادة المعالجة بالإعدادات دي','Reprocess with these settings'),"call('startProcessing')"):''))+`<div class="g">${stat(t('الرسائل','Messages'),'—','messages')+stat(t('الكلمات','Words'),'—','extracted')+stat(t('مكرر','Duplicates'),'—','duplicates')+stat(t('أزواج','Pairs'),'—','extractedPairs')}</div>`+btn(t('مراجعة التدريب','Review training'),"nav('train')")],
-train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل (Dry Run)','Dry Run (no changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btn(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btn(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff');call('getDiff')"))],
+train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btn(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btn(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')"))],
 try:['تجربة المحرك','Try Engine',tryView],
 diff:['فرق تعديل Dictionary.kt','Dictionary.kt Diff',diffView],
 exp:['مستكشف المحرك','Engine Explorer',expView],
@@ -231,8 +232,13 @@ window.Lens={
     if(o.lang==='ar'||o.lang==='en')L=o.lang==='en'?1:0;
     if(o.theme==='dark'||o.theme==='light')R.dataset.theme=o.theme;
     if(o.options){Object.assign(OPT,o.options);hap=!!OPT.haptics}
-    if('work' in o)work=o.work;
-    if(onlyWorkTick)drawWork();else draw();
+    if('work' in o){
+      work=o.work;
+      running=!!(work&&work.active&&work.stage==='training');
+      if(running)pct=Number(work.pct||0);
+      else if(work&&work.stage==='cancelled')pct=0;
+    }
+    if(onlyWorkTick&&!running)drawWork();else draw();
   },
   progress(p){pct=p;draw()},
   done(o){running=false;pct=100;draw()},

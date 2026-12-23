@@ -166,8 +166,17 @@ interface TrainerDao {
     @Query("SELECT * FROM holdout_samples ORDER BY id ASC LIMIT :limit")
     suspend fun getHoldoutSamples(limit: Int = 5_000): List<HoldoutSampleEntity>
 
+    @Query("SELECT DISTINCT lang FROM holdout_samples ORDER BY lang ASC")
+    suspend fun holdoutLangs(): List<String>
+
+    @Query("SELECT COUNT(*) FROM holdout_samples WHERE lang = :lang")
+    suspend fun countHoldoutByLang(lang: String): Int
+
     @Query("SELECT * FROM holdout_samples WHERE lang = :lang ORDER BY id ASC LIMIT :limit")
     suspend fun getHoldoutByLang(lang: String, limit: Int = 5_000): List<HoldoutSampleEntity>
+
+    @Query("SELECT * FROM holdout_samples WHERE lang = :lang AND (id % :stride) = 0 ORDER BY id ASC LIMIT :limit")
+    suspend fun getHoldoutByLangStrided(lang: String, stride: Int, limit: Int = 5_000): List<HoldoutSampleEntity>
 
     @Query("SELECT COUNT(*) FROM holdout_samples")
     suspend fun countHoldout(): Int

@@ -9,6 +9,13 @@ package com.example.engine.export
  */
 object DictionaryPatcher {
     const val PATCH_MARKER = "// LENS_TRAINER_PATCH_V1"
+    const val EXPECTED_HUNKS = 14
+
+    class UnsupportedDictionaryException(
+        val appliedHunks: Int,
+        val expectedHunks: Int,
+        message: String
+    ) : IllegalStateException(message)
 
     data class PatchResult(
         val patchedSource: String,
@@ -17,17 +24,35 @@ object DictionaryPatcher {
         val appliedHunks: Int
     )
 
-    fun patch(originalSource: String): PatchResult {
+    private val REQUIRED_PATCH_SNIPPETS = listOf(
+        PATCH_MARKER,
+        "private val trained = java.util.concurrent.ConcurrentHashMap<String, Int>()",
+        "private fun wordCount(w: String): Int = maxOf(learned[w] ?: 0, trained[w] ?: 0)",
+        "trainedSource()?.bufferedReader()",
+        "assets/trained_\$lang.tsv"
+    )
+
+    fun patch(originalSource: String, strict: Boolean = true): PatchResult {
         val usesCrlf = originalSource.contains("\r\n")
         val normalized = originalSource.replace("\r\n", "\n")
 
         if (normalized.contains(PATCH_MARKER)) {
-            return PatchResult(
-                patchedSource = originalSource,
-                unifiedDiff = "",
-                alreadyPatched = true,
-                appliedHunks = 0
-            )
+            val complete = REQUIRED_PATCH_SNIPPETS.all { normalized.contains(it) }
+            if (complete) {
+                return PatchResult(
+                    patchedSource = originalSource,
+                    unifiedDiff = "",
+                    alreadyPatched = true,
+                    appliedHunks = 0
+                )
+            }
+            if (strict) {
+                throw UnsupportedDictionaryException(
+                    appliedHunks = 0,
+                    expectedHunks = EXPECTED_HUNKS,
+                    message = "Dictionary.kt contains a partial or corrupted patch marker"
+                )
+            }
         }
 
         val replacements = listOf(
@@ -106,6 +131,14 @@ object DictionaryPatcher {
                 current = current.replaceFirst(target, replacement)
                 applied++
             }
+        }
+
+        if (strict && applied != EXPECTED_HUNKS) {
+            throw UnsupportedDictionaryException(
+                appliedHunks = applied,
+                expectedHunks = EXPECTED_HUNKS,
+                message = "Unsupported Dictionary.kt version: matched $applied of $EXPECTED_HUNKS expected hunks"
+            )
         }
 
         val finalPatched = if (usesCrlf) current.replace("\n", "\r\n") else current

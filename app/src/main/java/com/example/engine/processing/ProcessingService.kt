@@ -118,22 +118,13 @@ class ProcessingService : Service() {
                 val myCancelEpoch = pendingStartEpoch
                 pendingStarts.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
                 _status.value = LiveStatus(active = true, pct = 1, stage = "processing_chats")
-                // Signal any active job to stop so this new command (especially reset) runs serially
-                val prevWasActive = previous?.isActive == true
-                if (prevWasActive) {
-                    cancelEpoch.incrementAndGet()
-                }
-                val effectiveCancelEpoch = if (prevWasActive && myCancelEpoch < cancelEpoch.get()) {
-                    // Preserve any cancel requested BEFORE this command started; only ignore our own superseding bump
-                    cancelEpoch.get()
-                } else {
-                    myCancelEpoch
-                }
+                // Supersede any active job via coroutine cancellation ONLY — NEVER mutate cancelEpoch,
+                // so a user Cancel pressed before this onStartCommand is strictly preserved!
                 job = scope.launch {
                     previous?.cancelAndJoin()
                     // Only proceed if a newer command hasn't already superseded this one
                     if (runGeneration.get() != myGen) return@launch
-                    if (cancelEpoch.get() != effectiveCancelEpoch) {
+                    if (cancelEpoch.get() != myCancelEpoch) {
                         _status.value = LiveStatus(active = false, pct = 0, stage = "cancelled", cancelled = true)
                         withContext(NonCancellable + Dispatchers.Main.immediate) {
                             if (runGeneration.get() == myGen && pendingStarts.get() == 0) {
@@ -143,7 +134,7 @@ class ProcessingService : Service() {
                         }
                         return@launch
                     }
-                    runWork(resetFirst, lang, myGen, effectiveCancelEpoch, startId)
+                    runWork(resetFirst, lang, myGen, myCancelEpoch, startId)
                 }
             }
         }

@@ -5,9 +5,13 @@ import com.example.data.TrainerDatabase
 import com.example.data.TrainingHistoryEntity
 import com.example.engine.lens.LexBuilder
 import com.example.engine.lens.LexReader
+import com.example.engine.lens.Norm
 import com.example.engine.port.EnginePort
 import com.example.engine.port.TrainedLexiconStore
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -15,12 +19,14 @@ import java.util.Locale
 
 /**
  * Executes Dry Run and Real training against the approved Stage 3 contract:
- * - Uses [TrainingCaps] strictly: 10k trained words (min 5, scaled 2..4), 30k bigrams & 20k trigrams
- *   (min 3, log-scaled 1..12).
- * - Preserves existing project seed_{lang}.tsv lines and counts verbatim; appends only new n-grams.
+ * - Uses [TrainingCaps] strictly as TOTAL per-language caps: 10k trained words (min 5, scaled 2..4),
+ *   30k total bigrams & 20k total trigrams (min 3, log-scaled 1..12).
+ * - Preserves existing project seed_{lang}.tsv lines and counts verbatim; subtracts existing valid
+ *   n-gram counts from the cap and skips normalized duplicates.
  * - Dry Run touches zero files in [activeOutDir] and creates zero backups.
- * - Real Run snapshots [activeOutDir] with SHA-256 verification before atomic writes.
- * - Measures real TSV load-time (ms), memory impact (bytes), and Before/After holdout top-1/top-3 hits.
+ * - Real Run snapshots the ENTIRE [activeOutDir] with SHA-256 verification, writes ALL new files
+ *   into a staging directory, and swaps staged -> live with automatic rollback on failure.
+ * - Evaluates per-language holdout fairly (all rows up to 10k, evenly strided above 10k).
  */
 class TrainingEngine(
     private val database: TrainerDatabase,
@@ -40,7 +46,8 @@ class TrainingEngine(
         val loadMs: Long,
         val heapDeltaBytes: Long,
         val evalBefore: EnginePort.EvalResult,
-        val evalAfter: EnginePort.EvalResult
+        val evalAfter: EnginePort.EvalResult,
+        val holdoutTotalForLang: Int
     )
 
     data class TrainingResult(
@@ -52,11 +59,33 @@ class TrainingEngine(
         val backupId: String?,
         val totalEvalBefore: EnginePort.EvalResult,
         val totalEvalAfter: EnginePort.EvalResult,
+        val totalHoldoutAvailable: Int,
         val totalLoadMs: Long,
         val totalHeapDeltaBytes: Long,
         val perLang: List<LangSummary>,
         val cancelled: Boolean = false
     )
+
+    companion object {
+        const val EVAL_LIMIT_PER_LANG = 5_000
+
+        /** Fetches all holdout rows when <= limit, or a deterministic evenly strided sample across the full range. */
+        suspend fun loadFairHoldoutForLang(
+            dao: com.example.data.TrainerDao,
+            lang: String,
+            limit: Int = EVAL_LIMIT_PER_LANG
+        ): Pair<List<HoldoutSampleEntity>, Int> {
+            val total = dao.countHoldoutByLang(lang)
+            if (total == 0) return emptyList<HoldoutSampleEntity>() to 0
+            val rows = if (total <= limit) {
+                dao.getHoldoutByLang(lang, limit)
+            } else {
+                val stride = ((total + limit - 1) / limit).coerceAtLeast(2)
+                dao.getHoldoutByLangStrided(lang, stride, limit)
+            }
+            return rows to total
+        }
+    }
 
     suspend fun run(
         dryRun: Boolean,
@@ -65,7 +94,6 @@ class TrainingEngine(
     ): TrainingResult {
         val dao = database.dao()
         val langs = dao.activeLangs().ifEmpty { projectSeedFiles.keys.sorted() }
-        val holdoutAll = dao.getHoldoutSamples(limit = 5_000)
 
         val dateLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
         val perLang = ArrayList<LangSummary>(langs.size)
@@ -80,10 +108,12 @@ class TrainingEngine(
         var afterTotal = 0
         var afterTop1 = 0
         var afterTop3 = 0
+        var totalHoldoutAvailable = 0
         var totalLoadMs = 0L
         var totalHeapDelta = 0L
 
         for ((idx, lang) in langs.withIndex()) {
+            currentCoroutineContext().ensureActive()
             if (isCancelled()) return cancelledResult(dryRun, dateLabel)
             onProgress?.invoke(10 + (idx * 65 / maxOf(langs.size, 1)), lang.uppercase(Locale.US))
 
@@ -109,7 +139,7 @@ class TrainingEngine(
             }
             val trainedText = if (trainedLines.isEmpty()) "" else trainedLines.joinToString("\n") + "\n"
 
-            // Preserve original seed_{lang}.tsv lines and counts VERBATIM
+            // Preserve original seed_{lang}.tsv lines and counts verbatim; enforce TOTAL per-language caps (R7)
             val origSeedFile = projectSeedFiles[lang]?.takeIf { it.isFile }
             val origSeedText = origSeedFile?.readText(Charsets.UTF_8).orEmpty()
             val origSeedLines = if (origSeedText.isBlank()) {
@@ -126,17 +156,34 @@ class TrainingEngine(
                 TrainedLexiconStore.SeedData()
             }
 
+            val existingBiCount = origSeedData.rawBigramKeys.size
+            val existingTriCount = origSeedData.rawTrigramKeys.size
+            val biBudget = (TrainingCaps.MAX_BIGRAMS - existingBiCount).coerceAtLeast(0)
+            val triBudget = (TrainingCaps.MAX_TRIGRAMS - existingTriCount).coerceAtLeast(0)
+
+            val seenNormBi = HashSet(origSeedData.normBigramKeys)
+            val seenNormTri = HashSet(origSeedData.normTrigramKeys)
+
             val newSeedLines = ArrayList<String>()
             var biAdded = 0
             for (bg in topBigrams) {
+                if (biAdded >= biBudget) break
+                val prevNorm = if (bg.prev == TrainedLexiconStore.START) TrainedLexiconStore.START else Norm.of(lang, bg.prev)
+                val nextNorm = Norm.of(lang, bg.next)
                 if ((bg.prev to bg.next) in origSeedData.rawBigramKeys) continue
+                if (!seenNormBi.add(prevNorm to nextNorm)) continue
                 val scaled = TrainingCaps.scaleNgramCount(bg.count, maxBiRaw)
                 newSeedLines += "${bg.prev}\t${bg.next}\t$scaled"
                 biAdded++
             }
             var triAdded = 0
             for (tg in topTrigrams) {
+                if (triAdded >= triBudget) break
+                val p2Norm = Norm.of(lang, tg.prev2)
+                val p1Norm = Norm.of(lang, tg.prev)
+                val nNorm = Norm.of(lang, tg.next)
                 if (Triple(tg.prev2, tg.prev, tg.next) in origSeedData.rawTrigramKeys) continue
+                if (!seenNormTri.add(Triple(p2Norm, p1Norm, nNorm))) continue
                 val scaled = TrainingCaps.scaleNgramCount(tg.count, maxTriRaw)
                 newSeedLines += "${tg.prev2}\t${tg.prev}\t${tg.next}\t$scaled"
                 triAdded++
@@ -166,7 +213,8 @@ class TrainingEngine(
             val memAfter = (rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)
             val heapDelta = (memAfter - memBefore).coerceAtLeast(0L)
 
-            // Honest Before (baseline lex + original seed) vs After (lex + trained + merged seed)
+            // Fair per-language Before vs After holdout evaluation (R3)
+            val (langHoldout, langHoldoutTotal) = loadFairHoldoutForLang(dao, lang)
             val lexFile = File(lexDir, "lex_$lang.bin")
             val lex = if (lexFile.isFile) {
                 LexReader.map(lexFile)
@@ -179,7 +227,6 @@ class TrainingEngine(
                 seedTrigrams = origSeedData.trigrams,
                 seedWords = origSeedData.words
             )
-            val langHoldout: List<HoldoutSampleEntity> = holdoutAll.filter { it.lang == lang }
             val evalBefore = EnginePort(lang, lex, beforeOverlay).evaluate(langHoldout)
             val evalAfter = EnginePort(lang, lex, afterOverlay).evaluate(langHoldout)
 
@@ -195,6 +242,7 @@ class TrainingEngine(
             afterTotal += evalAfter.total
             afterTop1 += evalAfter.top1Hits
             afterTop3 += evalAfter.top3Hits
+            totalHoldoutAvailable += langHoldoutTotal
             totalLoadMs += loadMs
             totalHeapDelta += heapDelta
 
@@ -209,26 +257,62 @@ class TrainingEngine(
                 loadMs = loadMs,
                 heapDeltaBytes = heapDelta,
                 evalBefore = evalBefore,
-                evalAfter = evalAfter
+                evalAfter = evalAfter,
+                holdoutTotalForLang = langHoldoutTotal
             )
         }
 
+        currentCoroutineContext().ensureActive()
         if (isCancelled()) return cancelledResult(dryRun, dateLabel)
 
         var backupId: String? = null
         if (!dryRun) {
             onProgress?.invoke(82, "backup")
             activeOutDir.mkdirs()
-            val backupNames = stagedFiles.keys.filter { File(activeOutDir, it).isFile }
-            if (backupNames.isNotEmpty()) {
-                backupId = backupManager.createBackup(backupNames, note = "pre-training $dateLabel").id
-            } else {
-                // Record empty snapshot so UI knows training created baseline cleanly
-                backupId = backupManager.createBackup(emptyList(), note = "baseline $dateLabel").id
-            }
+            // R8: snapshot ALL existing files in activeOutDir so restore never drops unrelated languages
+            backupId = backupManager.createBackupAll(note = "pre-training $dateLabel").id
+
             onProgress?.invoke(90, "writing")
-            for ((name, text) in stagedFiles) {
-                writeAtomic(File(activeOutDir, name), text)
+            // R1: stage the entire next activeOutDir (preserving untouched languages), then swap with rollback
+            val stageDir = File(activeOutDir.parentFile, "${activeOutDir.name}_stage")
+            val oldDir = File(activeOutDir.parentFile, "${activeOutDir.name}_old")
+            stageDir.deleteRecursively()
+            oldDir.deleteRecursively()
+            try {
+                if (activeOutDir.isDirectory) {
+                    activeOutDir.copyRecursively(stageDir, overwrite = true)
+                } else {
+                    stageDir.mkdirs()
+                }
+                for ((name, text) in stagedFiles) {
+                    currentCoroutineContext().ensureActive()
+                    if (isCancelled()) throw CancelledTrainingException()
+                    writeAtomic(File(stageDir, name), text)
+                }
+                val hadLive = activeOutDir.exists()
+                if (hadLive && !activeOutDir.renameTo(oldDir)) {
+                    throw IOException("Could not rotate existing trained output directory")
+                }
+                if (!stageDir.renameTo(activeOutDir)) {
+                    val copied = runCatching { stageDir.copyRecursively(activeOutDir, overwrite = true) }.getOrDefault(false)
+                    if (!copied) {
+                        activeOutDir.deleteRecursively()
+                        if (hadLive && oldDir.exists()) oldDir.renameTo(activeOutDir)
+                        throw IOException("Could not swap staged trained output into place")
+                    }
+                    stageDir.deleteRecursively()
+                }
+                oldDir.deleteRecursively()
+            } catch (_: CancelledTrainingException) {
+                stageDir.deleteRecursively()
+                oldDir.deleteRecursively()
+                return cancelledResult(dryRun, dateLabel)
+            } catch (t: Throwable) {
+                stageDir.deleteRecursively()
+                if (oldDir.exists() && !activeOutDir.exists()) {
+                    oldDir.renameTo(activeOutDir)
+                }
+                throw t
             }
         }
 
@@ -257,11 +341,14 @@ class TrainingEngine(
             backupId = backupId,
             totalEvalBefore = totalEvalBefore,
             totalEvalAfter = totalEvalAfter,
+            totalHoldoutAvailable = totalHoldoutAvailable,
             totalLoadMs = totalLoadMs,
             totalHeapDeltaBytes = totalHeapDelta,
             perLang = perLang
         )
     }
+
+    private class CancelledTrainingException : Exception()
 
     private fun cancelledResult(dryRun: Boolean, dateLabel: String) = TrainingResult(
         dryRun = dryRun,
@@ -272,6 +359,7 @@ class TrainingEngine(
         backupId = null,
         totalEvalBefore = EnginePort.EvalResult(0, 0, 0),
         totalEvalAfter = EnginePort.EvalResult(0, 0, 0),
+        totalHoldoutAvailable = 0,
         totalLoadMs = 0L,
         totalHeapDeltaBytes = 0L,
         perLang = emptyList(),
@@ -279,6 +367,7 @@ class TrainingEngine(
     )
 
     private fun writeAtomic(target: File, text: String) {
+        target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, "${target.name}.tmp")
         tmp.writeText(text, Charsets.UTF_8)
         if (!tmp.renameTo(target)) {

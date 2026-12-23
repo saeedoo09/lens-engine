@@ -51,6 +51,11 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
+    companion object {
+        private val trainingRunning = AtomicBoolean(false)
+        private val trainingCancelled = AtomicBoolean(false)
+    }
+
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var stateStore: TrainerStateStore
@@ -315,10 +320,11 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     }
 
     override fun onStartTraining(dryRun: Boolean) {
-        if (workActive || ProcessingService.isBusy()) {
+        if (workActive || ProcessingService.isBusy() || !trainingRunning.compareAndSet(false, true)) {
             pushError(localizeError("busy_processing"))
             return
         }
+        trainingCancelled.set(false)
         workCancelled.set(false)
         workActive = true
         pushWork(true, 5, "training", if (dryRun) "DRY RUN" else "REAL")
@@ -337,7 +343,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 val result = withContext(Dispatchers.IO) {
                     engine.run(
                         dryRun = dryRun,
-                        isCancelled = { workCancelled.get() },
+                        isCancelled = { trainingCancelled.get() || workCancelled.get() },
                         onProgress = { pct, detail -> pushWork(true, pct, "training", detail) }
                     )
                 }
@@ -374,18 +380,19 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 pushWork(false, 0, "error", "")
                 pushError(localizeError("training_failed"))
             } finally {
+                trainingRunning.set(false)
                 workActive = false
             }
         }
     }
 
     override fun onCancelTraining() {
-        ProcessingService.cancel()
+        trainingCancelled.set(true)
         workCancelled.set(true)
-        pushWork(false, 0, "cancelled", "")
     }
 
     override fun onCancelWork() {
+        trainingCancelled.set(true)
         workCancelled.set(true)
         ProcessingService.cancel()
     }
@@ -434,7 +441,12 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 val seedFile = collectProjectSeedFiles()[safeLang]?.takeIf { it.isFile }
                 val baseSeed = if (seedFile != null) TrainedLexiconStore.loadSeedTsv(safeLang, seedFile) else TrainedLexiconStore.SeedData()
                 val beforeOverlay = TrainedLexiconStore(safeLang, seedBigrams = baseSeed.bigrams, seedTrigrams = baseSeed.trigrams, seedWords = baseSeed.words)
-                val afterOverlay = if (trainedDir.isDirectory) TrainedLexiconStore.loadFromDir(safeLang, trainedDir) else beforeOverlay
+                // R4: fall back to original project seed if trained output does not exist for this language yet
+                val afterOverlay = if (trainedDir.isDirectory) {
+                    TrainedLexiconStore.loadFromDirWithFallback(safeLang, trainedDir, baseSeed)
+                } else {
+                    beforeOverlay
+                }
 
                 val beforePort = EnginePort(safeLang, lex, beforeOverlay)
                 val afterPort = EnginePort(safeLang, lex, afterOverlay)
@@ -455,26 +467,36 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         lifecycleScope.launch {
             val payload = withContext(Dispatchers.IO) {
                 val dao = database.dao()
-                val samples = dao.getHoldoutSamples(limit = 5_000)
                 val seedFiles = collectProjectSeedFiles()
-                val langs = samples.map { it.lang }.distinct().ifEmpty { listOf("ar", "en") }
+                val langs = dao.holdoutLangs().ifEmpty { listOf("ar", "en") }
 
                 var bTotal = 0; var b1 = 0; var b3 = 0
                 var aTotal = 0; var a1 = 0; var a3 = 0
+                var availableTotal = 0
                 val perLang = JSONArray()
                 for (lang in langs) {
+                    // R3: fair per-language holdout sampling (all rows <= 5k, evenly strided > 5k)
+                    val (langSamples, langTotal) = TrainingEngine.loadFairHoldoutForLang(dao, lang)
+                    availableTotal += langTotal
+                    if (langSamples.isEmpty()) continue
                     val lexFile = File(File(noBackupFilesDir, "lex"), "lex_$lang.bin")
                     val lex = if (lexFile.isFile) LexReader.map(lexFile) else LexReader(ByteBuffer.wrap(LexBuilder(lang).build()))
                     val origSeed = seedFiles[lang]?.takeIf { it.isFile }?.let { TrainedLexiconStore.loadSeedTsv(lang, it) } ?: TrainedLexiconStore.SeedData()
-                    val before = EnginePort(lang, lex, TrainedLexiconStore(lang, seedBigrams = origSeed.bigrams, seedTrigrams = origSeed.trigrams, seedWords = origSeed.words)).evaluate(samples)
-                    val afterOverlay = if (trainedDir.isDirectory) TrainedLexiconStore.loadFromDir(lang, trainedDir) else TrainedLexiconStore(lang, seedBigrams = origSeed.bigrams, seedTrigrams = origSeed.trigrams, seedWords = origSeed.words)
-                    val after = EnginePort(lang, lex, afterOverlay).evaluate(samples)
+                    val before = EnginePort(lang, lex, TrainedLexiconStore(lang, seedBigrams = origSeed.bigrams, seedTrigrams = origSeed.trigrams, seedWords = origSeed.words)).evaluate(langSamples)
+                    // R4: fall back to original seed for untrained languages
+                    val afterOverlay = if (trainedDir.isDirectory) {
+                        TrainedLexiconStore.loadFromDirWithFallback(lang, trainedDir, origSeed)
+                    } else {
+                        TrainedLexiconStore(lang, seedBigrams = origSeed.bigrams, seedTrigrams = origSeed.trigrams, seedWords = origSeed.words)
+                    }
+                    val after = EnginePort(lang, lex, afterOverlay).evaluate(langSamples)
                     bTotal += before.total; b1 += before.top1Hits; b3 += before.top3Hits
                     aTotal += after.total; a1 += after.top1Hits; a3 += after.top3Hits
                     if (before.total > 0) {
                         perLang.put(JSONObject().apply {
                             put("lang", lang.uppercase(Locale.US))
                             put("total", before.total)
+                            put("available", langTotal)
                             put("beforeTop1", String.format(Locale.US, "%.1f", before.top1Rate))
                             put("beforeTop3", String.format(Locale.US, "%.1f", before.top3Rate))
                             put("afterTop1", String.format(Locale.US, "%.1f", after.top1Rate))
@@ -486,6 +508,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 val aEval = EnginePort.EvalResult(aTotal, a1, a3)
                 JSONObject().apply {
                     put("total", bTotal)
+                    put("availableTotal", availableTotal)
                     put("beforeTop1", String.format(Locale.US, "%.1f", bEval.top1Rate))
                     put("beforeTop3", String.format(Locale.US, "%.1f", bEval.top3Rate))
                     put("afterTop1", String.format(Locale.US, "%.1f", aEval.top1Rate))
@@ -504,16 +527,29 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 if (dictFile == null || !dictFile.isFile) {
                     JSONObject().apply {
                         put("found", false)
+                        put("unsupported", false)
                         put("diff", "")
                         put("hunks", 0)
                     }
                 } else {
-                    val res = DictionaryPatcher.patch(dictFile.readText(Charsets.UTF_8))
-                    JSONObject().apply {
-                        put("found", true)
-                        put("diff", res.unifiedDiff)
-                        put("hunks", res.appliedHunks)
-                        put("alreadyPatched", res.alreadyPatched)
+                    try {
+                        val res = DictionaryPatcher.patch(dictFile.readText(Charsets.UTF_8), strict = true)
+                        JSONObject().apply {
+                            put("found", true)
+                            put("unsupported", false)
+                            put("diff", res.unifiedDiff)
+                            put("hunks", res.appliedHunks)
+                            put("alreadyPatched", res.alreadyPatched)
+                        }
+                    } catch (e: DictionaryPatcher.UnsupportedDictionaryException) {
+                        JSONObject().apply {
+                            put("found", true)
+                            put("unsupported", true)
+                            put("diff", "")
+                            put("hunks", e.appliedHunks)
+                            put("expectedHunks", e.expectedHunks)
+                            put("error", e.message.orEmpty())
+                        }
                     }
                 }
             }
@@ -863,6 +899,8 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "backup_missing" -> if (ar) "لا توجد نسخة احتياطية صالحة للاستعادة." else "No valid backup snapshot is available to restore."
             "export_no_training" -> if (ar) "نفّذ تدريب فعلي (ليس Dry Run) أولًا قبل التصدير." else "Run a real training pass (not Dry Run) before exporting."
             "export_ok" -> if (ar) "تم تصدير حزمة التدريب والفرق بنجاح." else "Exported the trained bundle and patch diff."
+            "export_ok_no_dict" -> if (ar) "تم التصدير (ملفات TSV فقط — لم يُعثر على Dictionary.kt)." else "Exported TSVs only (Dictionary.kt was not found in the project)."
+            "unsupported_dictionary" -> if (ar) "إصدار Dictionary.kt غير مطابق — لم يتم التصدير لتجنب تعديل ناقص." else "Unsupported Dictionary.kt version — export cancelled to avoid a partial patch."
             "export_failed" -> if (ar) "تعذر تصدير ملف ZIP." else "Could not export the ZIP bundle."
             else -> if (ar) "تعذر قراءة الملف. تأكد أنه ملف ZIP سليم." else "Could not read the file. Make sure it is a valid ZIP."
         }
@@ -881,7 +919,10 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                         )
                     } ?: error("open_out_failed")
                 }
-                pushError("${localizeError("export_ok")} (${summary.entryNames.size})")
+                val key = if (summary.hasPatchedDictionary) "export_ok" else "export_ok_no_dict"
+                pushError("${localizeError(key)} (${summary.entryNames.size})")
+            } catch (_: DictionaryPatcher.UnsupportedDictionaryException) {
+                pushError(localizeError("unsupported_dictionary"))
             } catch (_: Throwable) {
                 pushError(localizeError("export_failed"))
             }

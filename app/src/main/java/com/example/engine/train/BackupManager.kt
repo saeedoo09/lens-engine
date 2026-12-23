@@ -29,6 +29,15 @@ class BackupManager(
 
     private val latestPointer: File get() = File(backupsDir, "latest.json")
 
+    fun createBackupAll(note: String = ""): BackupManifest {
+        val allNames = activeDir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+            ?.map { it.name }
+            ?.sorted()
+            ?: emptyList()
+        return createBackup(allNames, note)
+    }
+
     fun createBackup(fileNames: List<String>, note: String = ""): BackupManifest {
         backupsDir.mkdirs()
         val id = "snap_${System.currentTimeMillis()}"

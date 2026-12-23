@@ -404,6 +404,41 @@ class ReviewFixesTest {
     }
 
     @Test
+    fun `R5 cancel after starting job B while job A is active is preserved`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        // Start Job A and let its onStartCommand run
+        ProcessingService.start(ctx, resetFirst = false)
+        val intentA = android.content.Intent(ctx, ProcessingService::class.java).apply {
+            action = ProcessingService.ACTION_START
+            putExtra(ProcessingService.EXTRA_RESET, false)
+        }
+        val controller = org.robolectric.Robolectric.buildService(ProcessingService::class.java, intentA)
+            .create()
+            .startCommand(0, 1)
+
+        // Start Job B (superseding A), then immediately Cancel BEFORE B's onStartCommand executes
+        ProcessingService.start(ctx, resetFirst = true)
+        ProcessingService.cancel()
+
+        val intentB = android.content.Intent(ctx, ProcessingService::class.java).apply {
+            action = ProcessingService.ACTION_START
+            putExtra(ProcessingService.EXTRA_RESET, true)
+        }
+        controller.get().onStartCommand(intentB, 0, 2)
+
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (ProcessingService.isBusy() && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse("Service should finish without running Job B", ProcessingService.status.value.active)
+        assertEquals("cancelled", ProcessingService.status.value.stage)
+        assertTrue(ProcessingService.status.value.cancelled)
+        controller.destroy()
+    }
+
+    @Test
     fun `R7 strips BOM for UTF-16BE generic JSON and UTF-8 BOM JSONL`() {
         val json = """[{"text":"First BE"},{"text":"Second BE"}]"""
         val beBytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + json.toByteArray(Charsets.UTF_16BE)

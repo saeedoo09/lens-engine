@@ -1,0 +1,327 @@
+Lens Engine Trainer — Source Check: v1.0.3 (Stage 3 implementation)
+=================================================================
+
+Reviewed source: lens-engine-1.0.3.zip, compared with lens-engine-1.0.2.zip.
+Review only: no project files were changed and no Gradle/build/device commands were run.
+Line numbers refer to files inside lens-engine-1.0.3.zip.
+
+-----------------------------------------------------------------
+1. WHAT IS NEW IN 1.0.3
+-----------------------------------------------------------------
+
+New source files:
+- engine/train/TrainingEngine.kt       (dry run, real training, caps/scaling, evaluation)
+- engine/train/BackupManager.kt        (pre-write snapshots, SHA-256 restore)
+- engine/export/DictionaryPatcher.kt   (14-hunk patch for Dictionary.kt + unified diff)
+- engine/export/ExportManager.kt       (assets + patched Dictionary + diff + manifest ZIP)
+- engine/port/TrainedLexiconStore.kt   (separate trained map + seed TSV overlay)
+- engine/port/EnginePort.kt            (port of Dictionary predictions/candidates/eval)
+
+New tests:
+- BackupManagerTest.kt
+- DictionaryPatcherAndExportTest.kt
+- EnginePortTest.kt
+- TrainingEngineTest.kt
+
+Changed:
+- MainActivity.kt, TrainerBridge.kt, lens-trainer.html, TrainerDatabase.kt,
+  TrainingCaps.kt, TrainerStateStore.kt, ProcessingService.kt,
+  ChatProcessorEngine.kt, ProjectInspector.kt, ReviewFixesTest.kt.
+
+Stage 3 is now implemented instead of stubbed: training, dry run, backup/restore,
+export ZIP, Dictionary patch/diff, Try Engine, holdout evaluation, and UI screens
+are present. Test count is now 49 @Test methods (up from 42).
+
+-----------------------------------------------------------------
+2. STAGE 3 FEATURE STATUS (by code reading)
+-----------------------------------------------------------------
+
+- TrainingCaps: IMPLEMENTED [OK]
+  10k words, 30k bigrams, 20k trigrams, min counts, log scaling 2..4 words and
+  1..12 n-grams are consistently referenced (TrainingCaps.kt 11-36).
+
+- Dry run: MOSTLY OK [minor]
+  Writes nothing to trainedDir and creates no backup; only inserts a dry-run
+  history row (test asserts this: TrainingEngineTest 58-69). UI calls "Dry Run
+  (no changes)", which is true for engine output, not for history.
+
+- Real training: IMPLEMENTED, FAILURE-ATOMICITY ISSUE [see R1]
+  Builds trained_{lang}.tsv and merged seed_{lang}.tsv, saves backup, writes
+  atomically per file. Preserves original seed tokens/counts, though it
+  normalizes CRLF/BOM/blank lines rather than byte-for-byte verbatim.
+
+- Separate trained store / learned isolation: IMPLEMENTED [OK]
+  Trained words live in a separate `trained` map in the patched Dictionary;
+  save(), trimLearned(), clearLearned() and learnedWords() do not touch it
+  (DictionaryPatcher.kt 33-100; test lines 39-43). Trained n-grams are appended
+  to seed_{lang}.tsv and read by existing loadUser seed logic.
+
+- Prediction consumer: MOSTLY OK [see R10 for candidate parity]
+  EnginePort.predictions matches OWN=12, trigram multiplier 4, normalized
+  context keys, deterministic score/word sort and distinctBy norm
+  (EnginePort.kt 60-93; test 16-43). Evaluate checks top-1/top-3 on holdout
+  samples (EnginePort.kt 217-231).
+
+- Backup/restore: IMPLEMENTED, EDGE DATA-LOSS ISSUE [see R8]
+  Snapshot files have SHA-256; restore verifies every checksum before touching
+  activeDir and swaps directories, leaving live data untouched on checksum
+  failure (BackupManager.kt 76-117; test 22-47).
+
+- Export ZIP: IMPLEMENTED, PATCH-VALIDATION GAP [see R2]
+  Writes assets/seed, assets/trained, patched/Dictionary.kt, patches diff and
+  manifest with checksums (ExportManager.kt 32-107; round-trip test 52-81).
+
+- Dictionary patch: IMPLEMENTED FOR FIXTURE [see R2, R10]
+  All 14 target strings match public/assets/aistudio/Dictionary_d0fcb6c0.kt;
+  second application is byte-identical (test 26-50).
+
+- Try Engine + holdout evaluation: IMPLEMENTED, BIAS/FALLBACK ISSUES [R3, R4]
+  UI has inputs for prev2/prev/prefix, Before/After chips, evaluation card and
+  diff viewer (lens-trainer.html 129-148). Bridge methods exist and are wired
+  (TrainerBridge.kt 49-54; MainActivity 428-522).
+
+-----------------------------------------------------------------
+3. RANKED FINDINGS
+-----------------------------------------------------------------
+
+R1 — MEDIUM-HIGH — Real training can leave partially written output while UI
+     says previous files are unchanged
+Where: TrainingEngine.kt 218-233; MainActivity.kt 372-375.
+Scenario: Backup succeeds, then writeAtomic fails partway (disk full, I/O error,
+process kill) after one of several files (e.g., trained_en.tsv written,
+seed_en.tsv missing/failed, or only Arabic written before English fails).
+MainActivity catches any Throwable and reports "Could not finish training.
+Previous files are unchanged." That is false; backup exists but is not restored.
+Impact: Exported/tried directory can mix old and new files after an error.
+Fix: Write whole new trainedDir into staging and swap only after all files
+succeed; or catch write failure, restore latest backup automatically, then
+report failure. Only keep the "unchanged" message if rollback is guaranteed.
+Confidence: High (code path is direct).
+
+R2 — MEDIUM-HIGH — DictionaryPatcher silently accepts a partial/no-op patch
+     and ExportManager still reports success
+Where: DictionaryPatcher.kt 102-118; ExportManager.kt 52-59, 75-89;
+       MainActivity.kt 409-423, 870-887.
+Scenario: Imported user Dictionary.kt differs slightly (renamed private member,
+reformatted line, upstream change). Some of the 14 `current.contains(target)`
+replacements do not match. Patcher returns whatever applied (possibly 0 hunks,
+possibly marker inserted alone) and ExportManager still writes
+patched/Dictionary.kt and a manifest with patchAppliedHunks < 14; UI says
+export succeeded.
+Worse: replacement 3 inserts PATCH_MARKER. If only that hunk matched, the
+output contains the marker with no trained map; a second patch sees the marker
+and returns alreadyPatched=true with 0 hunks (line 24).
+Impact: Exported ZIP can look successful while the trained words are not loaded
+by Dictionary.kt at all. Partial patch can also fail to compile or behave
+inconsistently.
+Fix: Require all expected hunks (14) or fail export with a clear
+"unsupported Dictionary.kt version" error. Only treat marker as fully patched
+if all required patched markers/snippets are present. Include expected count in
+result/error. Add tests where one target is missing and where a target changed.
+Confidence: High.
+
+R3 — MEDIUM — Holdout evaluation uses only the first 5,000 rows globally, not
+     all 5% holdout and not per language
+Where: TrainerDatabase.kt 165-170; TrainingEngine.kt 68; MainActivity.kt 454-496
+       (line 458).
+Scenario: 500,000 messages -> ~25,000 holdout rows. getHoldoutSamples orders by
+id ASC and takes 5,000; this is the oldest 20% of holdout, not a representative
+5%. For multiple languages, if the first 5,000 rows are mostly/only one
+language, other languages get total=0 or tiny samples. getHoldoutByLang() was
+added (line 170) but is never called.
+Impact: Before/After top-1/top-3 numbers shown as "Holdout Evaluation (5%)" can
+be biased by import order and omit languages. They are real numbers for the
+sampled rows, but not the full requested holdout evaluation.
+Fix: Evaluate each active language against its holdout rows, either all rows or
+a deterministic evenly distributed/random sample; report sampled vs total
+holdout count; use getHoldoutByLang or fetch all rows/streamed. Add a multi-
+language test with more than 5,000 holdout rows.
+Confidence: High.
+
+R4 — MEDIUM — Try Engine / evaluation "After" loses original seed for a
+     language that has no trained output yet
+Where: MainActivity.kt 435-448 (line 437), 468-480 (line 470).
+Scenario: User runs training for Arabic only (or trainedDir already exists from
+an earlier run) and then opens Try Engine for English. Because trainedDir is a
+directory, loadFromDir("en", trainedDir) returns empty maps if
+trained_en.tsv/seed_en.tsv are absent. After overlay becomes empty, while Before
+uses the project's original English seed. After predictions can be empty or
+worse than Before, and evaluation can compare original seed against nothing.
+Impact: Misleading Before/After results (especially "After" appears to lose
+seed data).
+Fix: For each language, if trained files are missing, afterOverlay should fall
+back to the original project seed (same as beforeOverlay), optionally merging
+whichever files exist. Report hasTrained per language in UI.
+Confidence: High.
+
+R5 — MEDIUM — Cancel can still be lost when starting a new run while an old
+     processing job is active
+Where: ProcessingService.kt 118-131.
+Scenario: Job A is active. User starts job B: start() stores
+pendingStartEpoch=E. Before B's onStartCommand runs, user presses Cancel:
+cancelEpoch becomes E+1. In onStartCommand, prevWasActive is true, so line 124
+increments cancelEpoch to E+2. Line 126 sees myCancelEpoch(E) < cancelEpoch(E+2)
+and sets effectiveCancelEpoch = E+2, which matches the current epoch, so the
+cancel branch at line 136 is skipped and B runs normally. The comment says a
+pre-command cancel is preserved, but it is erased in this case.
+Impact: Cancel during the start window of a reprocess while a job is running can
+be ignored; new work runs.
+Fix: Keep user-cancel separate from the supersede signal (e.g., cancelEpoch is
+incremented only by cancel(), and supersede just cancels/joins previous job; or
+capture cancelEpoch after the supersede increment and pass expected token).
+Add a test with an active previous job, start, cancel before onStartCommand, and
+assert stage=cancelled and processAll not invoked.
+The new test (ReviewFixesTest R5 cancel between start and onStartCommand) only
+covers the no-active-previous-job path and passes by inspection.
+Confidence: High.
+
+R6 — MEDIUM — Training runs in Activity lifecycleScope, not a foreground
+     service; rotation/background can leave it running or collide
+Where: MainActivity.kt 317-379 (line 325).
+Scenario: Same pattern as earlier Activity-scoped work, but training is long
+(loads up to 10k/30k/20k rows per language, evaluates holdout) and blocking in
+Dispatchers.IO. onDestroy does not set workCancelled; coroutine cancellation does
+not stop the blocking TrainingEngine loop (it checks only workCancelled between
+languages). If the Activity is recreated, old IO work can still finish and write
+trainedDir, while the new Activity has workActive=false and can start another
+training run. Both write the same seed_*.tsv.tmp / trained_*.tsv.tmp files.
+Impact: Background/rotation can lose UI state, leave writes finishing unseen, or
+run two trainings concurrently with temp-file collisions.
+Fix: Move training/export/restore into a foreground service or an application-
+scoped single-flight job with cooperative cancellation checked inside loops;
+set cancellation on destroy; or at minimum use a process-wide busy flag/lock and
+coroutine ensureActive checks.
+Confidence: High.
+
+R7 — MEDIUM — Merged seed can exceed the approved per-language n-gram caps
+Where: TrainingEngine.kt 90-99, 129-148; TrainingCaps.kt 16-20.
+Scenario: topBigrams/topTrigrams are limited to 30,000/20,000 new rows, but the
+existing seed lines are all preserved first and then up to 30k/20k new n-grams
+are appended with no subtraction for existing counts. If the project seed
+already contains n-grams, output seed_{lang}.tsv can be original count + 30,000
+bigrams / +20,000 trigrams. Normalized duplicates can also pass raw-key
+duplicate checks (lines 131-143).
+Impact: Exported keyboard assets exceed the approved "at most 30k/20k per
+language" limit; keyboard file size/memory grows.
+Fix: Decide whether caps apply to total exported n-grams or only newly added
+ones. If total, count existing valid bigrams/trigrams and cap new additions
+(while keeping original lines verbatim); deduplicate by normalized context/next
+where safe. Add a test with existing seed n-grams.
+Confidence: High.
+
+R8 — MEDIUM-LOW — Backup restore wipes pre-existing trainedDir files that were
+     not part of the latest run's manifest
+Where: TrainingEngine.kt 222; BackupManager.kt 32-60, 76-117 (lines 95-111).
+Scenario: trained_dir contains trained_ar.tsv/seed_ar.tsv from an earlier run.
+User clears/reimports data so only English is active, then runs real training.
+backupNames contains only currently staged English files. Restore replaces the
+whole activeDir with a staged directory containing only those manifest files,
+so the pre-existing Arabic files (which existed before this training) are
+deleted, not restored.
+Impact: Restoring the pre-training backup can lose outputs for languages not in
+the current run. (If active languages cover every file, this does not trigger.)
+Fix: Snapshot the entire trainedDir (all files recursively) or at least all
+seed_*.tsv/trained_*.tsv files, and restore exactly that snapshot; add a test
+where an unrelated file exists before backup and survives restore.
+Confidence: High (behavior follows from whole-dir swap).
+
+R9 — LOW-MEDIUM — Training center never shows running state/cancel button and
+     Cancel additionally increments ProcessingService cancel epoch
+Where: lens-trainer.html 43, 167, 235-239; MainActivity.kt 382-389.
+Scenario: `running` starts false and is never set true; pct is never updated
+(only work banner gets state). The Training Center keeps showing "Start
+training" while training runs. The top work banner still offers Cancel (which
+sets workCancelled), but the in-card Cancel training button is unreachable and
+repeat Start clicks just show busy error. onCancelTraining also calls
+ProcessingService.cancel() even though training is not running in that service.
+Impact: Confusing training UX; unnecessary service epoch bump (not fatal because
+training cannot start while processing busy).
+Fix: Set running=true on start / derive UI from D.work.active, update pct via
+state/progress, and call only the training cancellation path for training.
+Confidence: High by code reading.
+
+R10 — LOW — Try Engine candidate parity gap; fixture-dependent test; stale docs
+Where: EnginePort.kt 146-214 vs public/assets/aistudio/Dictionary_d0fcb6c0.kt
+       386-420; DictionaryPatcherAndExportTest.kt 26-30; TrainingEngine.kt
+       113-121; public prompt lines 32-38.
+Details:
+- EnginePort.candidates omits Dictionary's follow-lexicon byU candidates
+  (lines 411-415), edits1 typo candidates (line 417), shows() filtering, and
+  looksRight's Arabic-parts handling. predictions (next-word top 3) looks
+  aligned, but prefix/Try Engine candidates are not a complete port.
+- Patcher tests read public/assets/aistudio/Dictionary_d0fcb6c0.kt from outside
+  the app module; if that fixture is absent in a checkout/CI, tests fail. Also
+  patched Dictionary is only checked as text, never compiled/run.
+- "Preserve seed verbatim" normalizes BOM/CRLF/blank lines.
+- Public prompt still says 100k bigrams / 50k trigrams and loading trained files
+  into learned (lines 32-38), contradicting approved R1/R2 (separate trained map,
+  30k/20k, scaled). Update the plan/prompt before handing to AI Studio again.
+- If no Dictionary.kt is found, export still succeeds without patched file
+  (ExportManager 52); UI can show exported count without warning.
+Impact: Lower correctness/robustness than it looks for Try prefix suggestions and
+future rebuilds; docs can reintroduce old contract.
+Fix: Port missing candidate branches or label Try prefix as approximation; move
+fixture into test resources and compile/run patched Dictionary in a smoke test;
+update docs; make missing Dictionary an explicit export warning/error.
+Confidence: High for code gaps (port comparison), medium for runtime impact.
+
+-----------------------------------------------------------------
+4. THINGS THAT LOOK GOOD
+-----------------------------------------------------------------
+
+- Real separate trained map; learned/save/trim/learnedWords are untouched.
+- 14-hunk fixture patch applies cleanly and is idempotent on the exact bundled
+  Dictionary.kt.
+- TrainingCaps is single source for preview/training/export values.
+- EnginePort predictions match OWN=12, trigram x4, normalization and tie-break;
+  tests verify 4 -> 64 outranking 12 and top-3 evaluation.
+- Training test verifies dry run leaves activeDir empty and no backup; real run
+  produces both TSVs and preserves original seed line.
+- Backup checksum corruption test verifies live dir is preserved on failure.
+- Export round-trip test checks seed/trained/patched/manifest entries.
+- R5 cancel-before-command test added; R7 BOM tests remain; 49 tests total.
+- Previous R1/R2 contract now reflected in TrainingCaps and data model.
+
+-----------------------------------------------------------------
+5. TESTS / WHAT I DID NOT VERIFY
+-----------------------------------------------------------------
+
+- Did not run Gradle, unit tests, Robolectric, APK build, or device/emulator.
+- 49 @Test methods counted under app/src/test; new Stage 3 tests cover happy
+  paths only. No tests for R1-R10 scenarios (write failure/rollback, partial
+  patch, multi-language >5k holdout, missing trained language fallback, active-
+  previous-job cancel, training lifecycle, cap overflow with existing seed,
+  unrelated backup file restore, patched Dictionary compile/runtime).
+- Did not verify patched Dictionary.kt compiles or runs inside the keyboard.
+- Did not test real 500k-message data, SAF export, rotation/background, or
+  actual foreground service timing.
+- No real secrets/keys/passwords found in changed files; existing .env.example
+  remains placeholder.
+
+-----------------------------------------------------------------
+6. VERDICT
+-----------------------------------------------------------------
+
+STAGE 3 IS IMPLEMENTED BUT NOT READY TO SIGN OFF YET.
+
+The major architecture is right: separate trained map, n-gram prediction through
+merged seed, evaluation on held-out data, backup/restore, export ZIP with
+manifest and diff, and Try/diff UI. However fix R1-R7 before relying on output
+or sharing a build as "done":
+
+1. Make real training all-or-nothing / auto-rollback; stop claiming previous
+   files are unchanged when writes can partially fail (R1).
+2. Fail export when Dictionary.kt does not match all 14 hunks; never mark
+   partial patch as success (R2).
+3. Evaluate all/per-language holdout (or clearly report a fair sample) instead
+   of the oldest 5,000 global rows (R3).
+4. Fall back to original seed when a language has no trained files (R4).
+5. Fix the active-previous-job cancel race in ProcessingService (R5).
+6. Move training to a foreground/application-scoped job or make it safely
+   cancel/stop on Activity loss (R6).
+7. Enforce 30k/20k as total cap or explicitly define as new-only (R7).
+
+Then address R8-R10 (backup snapshot breadth, training UI running/cancel, port
+parity, docs, tests). After those, run the full 49-test suite, add the missing
+error-path tests, build the APK, and do a real device flow:
+import project -> chats -> dry run -> real run -> restore -> export -> Try/Eval.

@@ -26,6 +26,7 @@ object ExportManager {
         val entryNames: List<String>,
         val totalBytes: Long,
         val patchAppliedHunks: Int,
+        val hasPatchedDictionary: Boolean,
         val unifiedDiff: String
     )
 
@@ -48,10 +49,13 @@ object ExportManager {
         }
 
         var patchHunks = 0
+        var hasPatchedDict = false
         var diffText = ""
         if (dictionaryFile != null && dictionaryFile.isFile) {
-            val patchResult = DictionaryPatcher.patch(dictionaryFile.readText(Charsets.UTF_8))
+            // strict = true throws UnsupportedDictionaryException if < 14 hunks match
+            val patchResult = DictionaryPatcher.patch(dictionaryFile.readText(Charsets.UTF_8), strict = true)
             patchHunks = patchResult.appliedHunks
+            hasPatchedDict = true
             diffText = patchResult.unifiedDiff
             entries += "patched/Dictionary.kt" to patchResult.patchedSource.toByteArray(Charsets.UTF_8)
             if (diffText.isNotEmpty()) {
@@ -71,8 +75,11 @@ object ExportManager {
                 put("maxBigrams", TrainingCaps.MAX_BIGRAMS)
                 put("maxTrigrams", TrainingCaps.MAX_TRIGRAMS)
                 put("ngramScaleRange", "${TrainingCaps.NGRAM_MIN_SCALED}..${TrainingCaps.NGRAM_MAX_SCALED}")
+                put("capMode", "total_per_language")
             })
+            put("hasPatchedDictionary", hasPatchedDict)
             put("patchAppliedHunks", patchHunks)
+            put("patchExpectedHunks", DictionaryPatcher.EXPECTED_HUNKS)
             if (extraMetadata.length() > 0) {
                 put("summary", extraMetadata)
             }
@@ -102,6 +109,7 @@ object ExportManager {
             entryNames = entries.map { it.first },
             totalBytes = totalBytes,
             patchAppliedHunks = patchHunks,
+            hasPatchedDictionary = hasPatchedDict,
             unifiedDiff = diffText
         )
     }

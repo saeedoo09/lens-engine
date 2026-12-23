@@ -90,4 +90,165 @@ class TrainingEngineTest {
             db.close()
         }
     }
+
+    @Test
+    fun `R7 total per-language caps subtract existing seed lines and skip normalized duplicates`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val sqLite = db.openHelper.writableDatabase
+            sqLite.beginTransaction()
+            try {
+                // Insert one bigram matching an existing seed line with different casing (should dedup)
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'hello', 'world', 50)")
+                // Insert 20 new distinct bigrams (budget left will be 5 when seed has MAX_BIGRAMS - 5)
+                for (i in 1..20) {
+                    sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'p$i', 'n$i', ${40 - i})")
+                }
+                sqLite.setTransactionSuccessful()
+            } finally {
+                sqLite.endTransaction()
+            }
+
+            val seedLines = buildString {
+                append("Hello\tWorld\t9\n") // normalizes to hello/world
+                for (i in 1 until TrainingCaps.MAX_BIGRAMS - 5) {
+                    append("orig$i\tword$i\t5\n")
+                }
+            }
+            val origSeed = File(tmp.root, "seed_en_r7.tsv").apply { writeText(seedLines) }
+            val existingCount = TrainingCaps.MAX_BIGRAMS - 5
+            val lexDir = tmp.newFolder("lex_r7")
+            val activeDir = tmp.newFolder("active_r7")
+            val backups = BackupManager(tmp.newFolder("backups_r7"), activeDir)
+            val engine = TrainingEngine(db, lexDir, mapOf("en" to origSeed), activeDir, backups)
+
+            val res = engine.run(dryRun = false)
+            assertEquals("Only remaining cap budget (5) should be added", 5, res.bigramsAdded)
+
+            val outLines = File(activeDir, "seed_en.tsv").readLines().filter { it.isNotBlank() }
+            assertEquals(TrainingCaps.MAX_BIGRAMS, outLines.size)
+            assertEquals("Original Hello/World line preserved verbatim", "Hello\tWorld\t9", outLines[0])
+            assertTrue("Normalized duplicate 'hello\tworld' must NOT be appended", outLines.none { it.startsWith("hello\tworld\t") })
+            assertEquals(existingCount + 5, outLines.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `R8 backup restore preserves untouched Arabic files after English-only training`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val sqLite = db.openHelper.writableDatabase
+            sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'newword', 10)")
+
+            val activeDir = tmp.newFolder("active_r8")
+            File(activeDir, "trained_ar.tsv").writeText("كلمة\t3\n")
+            File(activeDir, "seed_ar.tsv").writeText("صباح\tالخير\t8\n")
+            File(activeDir, "trained_en.tsv").writeText("oldword\t2\n")
+
+            val backups = BackupManager(tmp.newFolder("backups_r8"), activeDir)
+            val engine = TrainingEngine(db, tmp.newFolder("lex_r8"), emptyMap(), activeDir, backups)
+
+            engine.run(dryRun = false)
+            assertTrue(File(activeDir, "trained_en.tsv").readText().contains("newword"))
+            assertTrue(File(activeDir, "trained_ar.tsv").isFile)
+
+            // Restore MUST bring back oldword AND keep Arabic files completely intact
+            backups.restoreLatest()
+            assertEquals("oldword\t2\n", File(activeDir, "trained_en.tsv").readText())
+            assertEquals("كلمة\t3\n", File(activeDir, "trained_ar.tsv").readText())
+            assertEquals("صباح\tالخير\t8\n", File(activeDir, "seed_ar.tsv").readText())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `R3 loadFairHoldoutForLang samples English fairly and keeps Arabic intact beyond 5000 rows`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val sqLite = db.openHelper.writableDatabase
+            sqLite.beginTransaction()
+            try {
+                for (i in 1..6_000) {
+                    sqLite.execSQL("INSERT INTO holdout_samples(lang, prev2, prev, target) VALUES('en', NULL, 'w$i', 't$i')")
+                }
+                for (i in 1..50) {
+                    sqLite.execSQL("INSERT INTO holdout_samples(lang, prev2, prev, target) VALUES('ar', NULL, 'ك$i', 'ت$i')")
+                }
+                sqLite.setTransactionSuccessful()
+            } finally {
+                sqLite.endTransaction()
+            }
+
+            val (enRows, enTotal) = TrainingEngine.loadFairHoldoutForLang(db.dao(), "en", limit = 5_000)
+            val (arRows, arTotal) = TrainingEngine.loadFairHoldoutForLang(db.dao(), "ar", limit = 5_000)
+            assertEquals(6_000, enTotal)
+            assertTrue("Expected strided sample <= 5000 and > 0, got ${enRows.size}", enRows.size in 1..5_000)
+            assertEquals(50, arTotal)
+            assertEquals(50, arRows.size)
+            assertTrue(arRows.all { it.lang == "ar" })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `R4 loadFromDirWithFallback preserves original seed for untrained language`() {
+        val activeDir = tmp.newFolder("active_r4").apply {
+            File(this, "trained_ar.tsv").writeText("كلمة\t3\n")
+        }
+        val origSeedFile = File(tmp.root, "orig_seed_en.tsv").apply {
+            writeText("good\tmorning\t7\nsee\tyou\tsoon\t9\n")
+        }
+        val fallbackSeed = com.example.engine.port.TrainedLexiconStore.loadSeedTsv("en", origSeedFile)
+        val loaded = com.example.engine.port.TrainedLexiconStore.loadFromDirWithFallback("en", activeDir, fallbackSeed)
+
+        assertEquals(0, loaded.wordCount)
+        assertEquals(7, loaded.seedBigrams["good"]?.get("morning"))
+        assertEquals(9, loaded.seedTrigrams["see you"]?.get("soon"))
+    }
+
+    @Test
+    fun `R1 cancelling during staged write leaves previous live activeOutDir untouched`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val sqLite = db.openHelper.writableDatabase
+            sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'newword', 20)")
+
+            val activeDir = tmp.newFolder("active_r1")
+            File(activeDir, "trained_en.tsv").writeText("previous\t3\n")
+            File(activeDir, "seed_en.tsv").writeText("keep\tme\t5\n")
+
+            val backups = BackupManager(tmp.newFolder("backups_r1"), activeDir)
+            val engine = TrainingEngine(db, tmp.newFolder("lex_r1"), emptyMap(), activeDir, backups)
+
+            var cancelFlag = false
+            val res = engine.run(
+                dryRun = false,
+                isCancelled = { cancelFlag },
+                onProgress = { _, detail ->
+                    if (detail == "writing") cancelFlag = true
+                }
+            )
+            assertTrue("Expected cancelled training result", res.cancelled)
+            assertEquals("previous\t3\n", File(activeDir, "trained_en.tsv").readText())
+            assertEquals("keep\tme\t5\n", File(activeDir, "seed_en.tsv").readText())
+        } finally {
+            db.close()
+        }
+    }
 }
