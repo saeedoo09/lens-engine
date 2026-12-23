@@ -144,7 +144,8 @@ const diffView=()=>{
   if(!diffData)return empty(t('جاري تحميل فرق التعديل لملف Dictionary.kt...','Loading Dictionary.kt diff...'));
   if(!diffData.found)return empty(t('لم يتم العثور على Dictionary.kt في المشروع المستورد.','Dictionary.kt was not found in the imported project.'));
   if(diffData.unsupported)return card(`<b class="warn">${t('إصدار Dictionary.kt غير مدعوم','Unsupported Dictionary.kt version')}</b><p class="mu">${t('تطابق','Matched')} ${fmtN(diffData.hunks||0)} / ${fmtN(diffData.expectedHunks||14)}. ${t('تم إيقاف التصدير لتجنب تعديل ناقص.','Export is blocked to prevent a partial patch.')}</p>`);
-  return card(row(t('عدد المقاطع المعدّلة','Patched hunks'),`<b>${fmtN(diffData.hunks||0)} / 14</b>`)+`<small class="mu">${t('خريطة trained منفصلة تمامًا عن learned ولا تمس ملفات المستخدم.','Separate trained map — never mixed into learned or saved back.')}</small>`)
+  const status=diffData.alreadyPatched?t('مُعدّل مسبقًا','Already patched'):`${fmtN(diffData.hunks||0)} / ${fmtN(diffData.expectedHunks||14)}`;
+  return card(row(t('حالة التعديل','Patch status'),`<b>${status}</b>`)+`<small class="mu">${t('خريطة trained منفصلة تمامًا عن learned ولا تمس ملفات المستخدم.','Separate trained map — never mixed into learned or saved back.')}</small>`)
     +card(`<pre class="diff">${esc(diffData.diff||t('مُعدّل مسبقًا بدون فروق.','Already patched — no changes.'))}</pre>`);
 };
 const runTry=()=>{

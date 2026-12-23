@@ -329,6 +329,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         workActive = true
         pushWork(true, 5, "training", if (dryRun) "DRY RUN" else "REAL")
         lifecycleScope.launch {
+            var committed = false
             try {
                 val seedFiles = withContext(Dispatchers.IO) {
                     collectProjectSeedFiles()
@@ -350,6 +351,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 if (result.cancelled) {
                     pushWork(false, 0, "cancelled", "")
                 } else {
+                    if (!result.dryRun) committed = true
                     stateStore.saveTrainingSummary(
                         dryRun = result.dryRun,
                         wordsAdded = result.wordsAdded,
@@ -378,7 +380,8 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 }
             } catch (_: Throwable) {
                 pushWork(false, 0, "error", "")
-                pushError(localizeError("training_failed"))
+                val errKey = if (committed) "training_saved_ui_error" else "training_failed"
+                pushError(localizeError(errKey))
             } finally {
                 trainingRunning.set(false)
                 workActive = false
@@ -895,6 +898,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "import_failed" -> if (ar) "تعذر استيراد ملفات المحادثات." else "Could not import the selected chat files."
             "busy_processing" -> if (ar) "المعالجة شغالة حاليًا. الغيها الأول قبل الحذف أو المسح." else "Processing is running. Cancel it first before removing or clearing files."
             "training_failed" -> if (ar) "تعذر إكمال التدريب. لم تتغير ملفاتك السابقة." else "Could not finish training. Previous files are unchanged."
+            "training_saved_ui_error" -> if (ar) "تم حفظ ملفات التدريب، لكن تعذر تحديث الملخص المعروض. أعد فتح التطبيق." else "Training files were saved, but the summary could not refresh. Reopen the app."
             "backup_restored" -> if (ar) "تمت استعادة النسخة الاحتياطية والتحقق منها." else "Backup restored and checksum-verified."
             "backup_missing" -> if (ar) "لا توجد نسخة احتياطية صالحة للاستعادة." else "No valid backup snapshot is available to restore."
             "export_no_training" -> if (ar) "نفّذ تدريب فعلي (ليس Dry Run) أولًا قبل التصدير." else "Run a real training pass (not Dry Run) before exporting."

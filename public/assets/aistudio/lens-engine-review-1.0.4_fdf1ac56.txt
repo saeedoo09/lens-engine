@@ -1,0 +1,308 @@
+Lens Engine Trainer — Source Check: v1.0.4 (R1–R10 fix verification)
+===================================================================
+
+Reviewed source: lens-engine-1.0.4.zip, compared with lens-engine-1.0.3.zip.
+Review only: no project files were changed and no Gradle/build/test/device
+commands were run. Line numbers refer to files inside lens-engine-1.0.4.zip.
+
+-----------------------------------------------------------------
+1. WHAT CHANGED IN 1.0.4
+-----------------------------------------------------------------
+
+Changed app files (1.0.4 vs 1.0.3):
+- engine/train/TrainingEngine.kt        staged-dir swap, fair holdout,
+                                         total caps, fallback eval
+- engine/train/BackupManager.kt         createBackupAll()
+- engine/export/DictionaryPatcher.kt    strict 14-hunk + marker checks
+- engine/export/ExportManager.kt        strict patch call
+- engine/port/TrainedLexiconStore.kt    loadFromDirWithFallback, norm keys
+- engine/processing/ProcessingService.kt cancel epoch no longer bumped by
+                                         supersede
+- data/TrainerDatabase.kt               holdoutLangs, count/strided queries
+- MainActivity.kt                       R4 fallback, R10 diff/export handling
+- assets/lens-trainer.html              running/pct wiring, Sampled/Total,
+                                         unsupported diff, prefix disclaimer
+- engine/port/EnginePort.kt             no change in 1.0.4 (candidate parity
+                                         item handled by UI disclaimer)
+- app/src/test/java/...                 new tests; fixture moved to
+  app/src/test/resources/Dictionary_fixture.kt.txt
+
+Also present in the drop (not compiled into the app):
+- public/assets/aistudio/...            AI Studio workspace upload bundle,
+  including the old prompt doc and review copies.
+
+Test count (counted @Test under app/src/test): 59, up from 49.
+  TrainingEngineTest 1 -> 6, DictionaryPatcherAndExportTest 2 -> 6,
+  ReviewFixesTest 12 -> 13.
+User reports clean compile and 59/59 pass; I did not run them.
+
+-----------------------------------------------------------------
+2. STATUS OF 1.0.3 FINDINGS R1–R10
+-----------------------------------------------------------------
+
+R1 — Real training partial writes / false "unchanged" message
+STATUS: FIXED for the write path, one message caveat remains.
+- TrainingEngine.kt 269-317 now builds the next output in
+  `<activeOutDir>_stage` (copy of existing dir + staged TSV writes),
+  renames live -> `_old`, renames stage -> live, restores `_old` on
+  copy-failure, and only deletes `_old` after a successful swap.
+  Cancellation while staging deletes the stage and returns
+  cancelledResult with live untouched (306-309).
+- A new test simulates cancel during staged write and asserts the
+  previous trained_en/seed_en files are unchanged
+  (TrainingEngineTest.kt 222-253).
+- Caveat: MainActivity.kt 379-381 still catches every Throwable in the
+  whole training block (including failures after engine.run() already
+  swapped files, e.g. stateStore.saveTrainingSummary or
+  refreshDatabaseSummary at 353-367) and shows training_failed =
+  "Previous files are unchanged." (MainActivity.kt 897). The staging
+  swap also still has a tiny two-rename crash window. No test injects
+  an actual write/swap failure (only cancellation before swap).
+
+R2 — DictionaryPatcher partial/no-op patch accepted
+STATUS: FIXED.
+- DictionaryPatcher.kt 35-56: a PATCH_MARKER only returns
+  alreadyPatched when all REQUIRED_PATCH_SNIPPETS are present; otherwise
+  strict mode throws UnsupportedDictionaryException.
+- 127-142: strict mode throws unless all 14 replacements matched.
+- ExportManager.kt 54-56 calls patch(..., strict = true), so a
+  mismatched Dictionary.kt fails the export instead of producing a
+  partial file.
+- Tests cover one drifted hunk (13/14 -> throw), fake marker, and export
+  rejecting an unsupported Dictionary (DictionaryPatcherAndExportTest
+  55-96).
+- Minor residual: already-patched input returns appliedHunks = 0, and
+  ExportManager records patchAppliedHunks = 0 / patchExpectedHunks = 14
+  while hasPatchedDictionary = true; diff UI shows "0 / 14"
+  (lens-trainer.html 147-148). No test exports an already-patched
+  Dictionary.
+
+R3 — Holdout evaluated first 5,000 global rows
+STATUS: FIXED.
+- TrainingEngine.loadFairHoldoutForLang (73-87) counts holdout per
+  language and loads all rows when <= 5,000, otherwise a deterministic
+  strided sample (getHoldoutByLangStrided, TrainerDatabase.kt 178-179).
+- Used in training (TrainingEngine.kt 217), Run Evaluation
+  (MainActivity.kt 477-494) and reported as Sampled / Total in UI
+  (lens-trainer.html 139; MainActivity.kt 510-511).
+- Test inserts 6,000 en + 50 ar holdout rows and checks per-language
+  sampling and totals (TrainingEngineTest.kt 174-204).
+- Note: striding is `id % stride = 0`; if ids have gaps the returned
+  sample can be smaller than the limit, but the UI now reports the real
+  sampled vs total counts.
+
+R4 — Untrained language "After" lost original seed
+STATUS: FIXED.
+- TrainedLexiconStore.loadFromDirWithFallback (56-68) uses the project
+  base seed when seed_{lang}.tsv is missing.
+- Used in Try predict (MainActivity.kt 444-449) and evaluation
+  (486-491); data-driven per language. UI marks After as "(base)" when
+  hasTrained is false (lens-trainer.html 137).
+- Test verifies original seed bigram/trigram fallback for a language
+  with no trained files (TrainingEngineTest.kt 207-220).
+
+R5 — Cancel lost when starting a new job while old job active
+STATUS: FIXED.
+- ProcessingService.kt 116-137: supersede now only does
+  previous?.cancelAndJoin() and runGeneration checks; it no longer
+  increments cancelEpoch. myCancelEpoch is captured from
+  pendingStartEpoch (set in start(), line 67), so cancelEpoch !=
+  myCancelEpoch detects a Cancel pressed before onStartCommand.
+- Test starts job A, starts B, cancels before B's onStartCommand, and
+  asserts status becomes cancelled (ReviewFixesTest.kt 406-439).
+- Test-quality note: this test checks status only, not explicitly that
+  processAll was never invoked. Also, the earlier test "R5
+  ProcessingService marks busy synchronously on start" (377-382) leaves
+  static pendingStarts = 1 and _status active = true in the companion
+  object; if Robolectric reuses the sandbox classloader across test
+  methods, later R5 tests will wait to their 3 s deadline because
+  isBusy() stays true via pendingStarts. Does not fail the assertions
+  but can slow or leak between tests.
+
+R6 — Training in Activity lifecycleScope / lifecycle safety
+STATUS: ADDRESSED AT MINIMUM LEVEL; not a foreground service.
+- Training still runs in lifecycleScope + Dispatchers.IO
+  (MainActivity.kt 331-349), not a service/application scope.
+- Minimum safeguards added: process-wide companion trainingRunning
+  single-flight flag (54-56, 323, 383), engine checks
+  currentCoroutineContext().ensureActive() in the language loop,
+  before commit, and per staged file (TrainingEngine.kt 116, 265,
+  288), and isCancelled checks (117, 266, 289).
+- Activity destroy cancels lifecycleScope; ensureActive/ Room suspend
+  calls then stop the run before commit in normal cases. onDestroy
+  (MainActivity.kt 985-988) only destroys WebView; no explicit cancel
+  flag is set.
+- Residual: rotation/background destroy cancels an in-progress training
+  run instead of continuing it; the UI does not persist "training
+  running" after recreation (clicking Start gives busy_processing until
+  the cancelled job's finally resets). There is no ensureActive inside
+  EnginePort.evaluate (up to 5,000 samples per language) or the 30k/20k
+  loops, so cancellation can be delayed until the next check. Rare
+  post-swap cancellation can leave files swapped with no history row.
+
+R7 — Merged seed could exceed 30k/20k caps
+STATUS: FIXED.
+- TrainingEngine.kt 153-190 counts existing valid raw bigram/trigram
+  keys, budgets = MAX - existing (>= 0), and skips raw and normalized
+  duplicates using seenNormBi/seenNormTri seeded from origSeedData.
+- TrainedLexiconStore.kt 96-134 builds raw and normalized key sets with
+  the same shapes the engine checks (START special-cased the same way).
+- Test seeds MAX_BIGRAMS - 5 bigram lines plus a casing-normalized
+  duplicate and asserts exactly 5 new bigrams and 30,000 output lines
+  (TrainingEngineTest.kt 95-139).
+- Minor: original seed lines are still normalized (BOM/CRLF stripped,
+  blank lines dropped) despite "verbatim" comments/tests; counts and
+  line text are preserved.
+
+R8 — Restore wiped unrelated trained languages
+STATUS: FIXED (top-level files).
+- BackupManager.createBackupAll (32-39) snapshots every top-level file
+  in activeDir; TrainingEngine.kt 273 uses it for real runs.
+- restoreLatest (85-126) verifies all SHA-256 checksums before rotating
+  activeDir and restoring the staged snapshot files.
+- Test has existing trained_ar/seed_ar, runs English-only training,
+  restores, and asserts old English plus Arabic files come back
+  (TrainingEngineTest.kt 142-171).
+- Minor: createBackupAll is flat, not recursive (subdirectories would
+  not be snapshotted), though training output files are top-level.
+
+R9 — Training Center running/pct/cancel UI; unnecessary service cancel
+STATUS: FIXED.
+- lens-trainer.html 235-239 sets running from work.active &
+  stage === 'training' and updates pct; in-card Cancel/Start at 168
+  now reflects it. Progress updates go through pushWork -> state.
+- onCancelTraining (MainActivity.kt 389-392) only sets
+  trainingCancelled/workCancelled, no ProcessingService.cancel().
+- Top work-banner Cancel (onCancelWork 394-398) still calls
+  ProcessingService.cancel() even for training; harmless since
+  training cannot start while that service is busy.
+
+R10 — Candidate parity, fixture, docs, missing Dictionary export
+STATUS: MOSTLY FIXED; prompt doc and parity gaps remain (partly
+        disclosed).
+- Missing Dictionary export: manifest has hasPatchedDictionary=false,
+  patchExpectedHunks=14, capMode/contract block (ExportManager.kt
+  66-95); UI shows "export_ok_no_dict" warning when
+  hasPatchedDictionary is false (MainActivity.kt 922-923, 902) and diff
+  view shows unsupported hunks (lens-trainer.html 146). Test covers
+  null dictionary manifest/entry absence (DictionaryPatcherAndExportTest
+  98-119).
+- Fixture: test now loads Dictionary_fixture.kt.txt from test classpath
+  (DictionaryPatcherAndExportTest 25-29); resource is byte-identical to
+  the public Dictionary copy. Patched Dictionary is still not compiled
+  or executed anywhere.
+- EnginePort.candidates (EnginePort.kt 147-214) still omits Dictionary's
+  follow-lexicon byU candidates, edits1 typo candidates, shows()
+  filtering, and looksRight lacks Arabic-parts handling (looksRight is
+  unused by the app UI; only tests call knows()). predictions() still
+  matches Dictionary.predictions scoring/order.
+- UI disclaimer now explicitly says Try Engine is a port of next-word
+  scoring and prefix suggestions are approximate without edit-distance
+  typo fixes (lens-trainer.html 130). Good enough to disclose the gap
+  for this test build.
+- STILL NOT FIXED: public/assets/aistudio/lens-ai-studio-prompt_
+  dfb328e9.md still says "load trained_{lang}.tsv ... into learned"
+  (line 34) and "100,000 bigrams and 50,000 trigrams" (line 38),
+  contradicting the approved separate trained map and 30k/20k total
+  caps. This file is not compiled into the app, but it is stale if
+  handed to AI Studio again.
+
+-----------------------------------------------------------------
+3. REMAINING FINDINGS (ranked)
+-----------------------------------------------------------------
+
+L1 — LOW (docs only) — Old AI Studio prompt still contradicts approved
+     contract.
+     Where: public/assets/aistudio/lens-ai-studio-prompt_dfb328e9.md
+     34, 38. Not in app module; no runtime effect. Update or remove it
+     before reusing the prompt.
+
+L2 — LOW — "Previous files are unchanged" can still be shown after
+     files changed.
+     Where: MainActivity.kt 379-381, 897. Any exception after
+     engine.run() commits (saveTrainingSummary, refreshDatabaseSummary,
+     latestManifest) lands in the same catch. Fix: set a committed
+     flag / move post-commit work out of the "unchanged" catch.
+
+L3 — LOW — Already-patched Dictionary export reports 0/14 hunks.
+     Where: DictionaryPatcher.kt 39-48; ExportManager.kt 54-60, 80-82;
+     lens-trainer.html 147-148. Functional output is fine, but manifest
+     and UI are misleading for a re-imported patched project.
+
+L4 — LOW — Backup snapshot is not recursive; seed line "verbatim"
+     claim still not exact.
+     Where: BackupManager.kt 32-39; TrainingEngine.kt 143-152, 192-195.
+     Top-level trained files are covered; BOM/CRLF/blank lines are
+     still normalized in output seed files.
+
+L5 — LOW (test hygiene) — R5 static state leaks between tests.
+     Where: ReviewFixesTest.kt 377-382 leaves pendingStarts/_status
+     dirty; later R5 tests may spin until their 3 s timeout. Reset
+     static state or run the full service flow in test 1.
+
+L6 — LOW — R6 training still Activity-scoped.
+     Where: MainActivity.kt 331, 985-988; TrainingEngine.kt 217-231.
+     Safe single-flight/cancel exists, but rotation destroys training
+     and evaluation loops have no cancellation check. Acceptable for
+     device testing if rotation/background behavior is tested.
+
+-----------------------------------------------------------------
+4. WHAT LOOKS GOOD
+-----------------------------------------------------------------
+
+- Strict 14-hunk patcher with explicit failures; idempotence check now
+  verifies required snippets, not just the marker.
+- Export manifest now carries hasPatchedDictionary, expected hunks,
+  contract caps, and explicit UI warning when Dictionary.kt is absent.
+- Training is failure-atomic for normal errors via staged directory
+  swap; cancellation during staging leaves live output untouched.
+- Fair per-language holdout with real sampled/total reporting; old
+  5,000-row global bias is gone.
+- R7 total cap arithmetic and normalized dedup are implemented and
+  tested with pre-existing seed n-grams.
+- R8 backup snapshots all top-level trained files and restores
+  unrelated languages in test.
+- R5 cancel race fixed without bumping cancelEpoch on supersede.
+- R9 in-card Running state and Cancel button are now live.
+- 59 @Test methods counted (+10), fixture is self-contained in test
+  resources.
+- Secret scan of the drop (app + public text files): no real keys,
+  tokens, or passwords found; .env.example unchanged placeholder.
+
+-----------------------------------------------------------------
+5. TESTS / WHAT I DID NOT VERIFY
+-----------------------------------------------------------------
+
+- Did not run Gradle, unit tests, Robolectric, APK build, or any device.
+- 59 @Test methods counted under app/src/test; 10 new tests match the
+  R1/R2/R3/R4/R5/R7/R8/R10 scenarios listed above. No test injects a
+  real file-write or swap failure, and no test compiles/runs the
+  patched Dictionary.kt.
+- Still needs real-device verification on Honor 400: full 500k-message
+  import, SAF pick/export, rotation/background during training, backup
+  restore, Try/Eval numbers, and compiling patched Dictionary.kt inside
+  GlassKeyboard.
+
+-----------------------------------------------------------------
+6. VERDICT
+-----------------------------------------------------------------
+
+READY TO SYNC AS v1.0.4 FOR REAL-DEVICE TESTING.
+
+By code reading, R1–R9 are fixed (R6 at the minimum single-flight +
+cooperative-cancel level, not a foreground service), and R10 is fixed
+except for the stale public prompt doc and the remaining (now disclosed)
+Try prefix approximation gaps. No remaining blocking code defect was
+found for a test build.
+
+Recommended but non-blocking before/while testing:
+1. Update or drop public/assets/aistudio/lens-ai-studio-prompt_
+   dfb328e9.md so nobody regenerates with the old learned/100k/50k
+   contract.
+2. Fix the post-commit error message in MainActivity.onStartTraining
+   (L2) and the 0/14 already-patched manifest display (L3).
+3. Clean up R5 test static state (L5) so the 59-test suite stays fast
+   and order-independent.
+4. On device, explicitly test rotate/background/cancel during training
+   (R6), re-export an already-patched Dictionary (L3), and compile the
+   patched Dictionary.kt in GlassKeyboard.

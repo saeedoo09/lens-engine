@@ -149,6 +149,37 @@ class DictionaryPatcherAndExportTest {
         assertEquals("custom\t3\n", entries["assets/trained_en.tsv"])
         assertTrue(entries["manifest.json"]!!.contains("\"separateTrainedMap\": true"))
         assertTrue(entries["manifest.json"]!!.contains("\"hasPatchedDictionary\": true"))
+        assertTrue(entries["manifest.json"]!!.contains("\"alreadyPatchedDictionary\": false"))
         assertTrue(entries["patched/Dictionary.kt"]!!.contains(DictionaryPatcher.PATCH_MARKER))
+    }
+
+    @Test
+    fun `L3 ExportManager records alreadyPatchedDictionary true for already-patched Dictionary_kt`() {
+        val trainedDir = tmp.newFolder("export_already_patched")
+        File(trainedDir, "trained_en.tsv").writeText("custom\t3\n")
+        val patchedSource = DictionaryPatcher.patch(loadFixtureText()).patchedSource
+        val patchedDict = File(tmp.root, "AlreadyPatched.kt").apply {
+            writeText(patchedSource, Charsets.UTF_8)
+        }
+
+        val bos = ByteArrayOutputStream()
+        val summary = ExportManager.writeExportZip(bos, trainedDir, patchedDict)
+        assertTrue(summary.hasPatchedDictionary)
+        assertTrue(summary.alreadyPatchedDictionary)
+        assertEquals(0, summary.patchAppliedHunks)
+        assertTrue("patched/Dictionary.kt" in summary.entryNames)
+        assertFalse("patches/Dictionary.kt.diff" in summary.entryNames)
+
+        val entries = HashMap<String, String>()
+        ZipInputStream(ByteArrayInputStream(bos.toByteArray())).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                entries[e.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+            }
+        }
+        val manifest = entries["manifest.json"]!!
+        assertTrue(manifest.contains("\"hasPatchedDictionary\": true"))
+        assertTrue(manifest.contains("\"alreadyPatchedDictionary\": true"))
     }
 }

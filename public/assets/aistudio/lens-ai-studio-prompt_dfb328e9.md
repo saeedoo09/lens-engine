@@ -31,11 +31,11 @@ The user trains on large chat exports (up to 500,000 messages), tests the engine
 `exportEngine()` = save a ZIP with:
 1. `assets/seed_{lang}.tsv`, the format `loadUser()` already reads, TAB separated: `prev, next, count` (3 columns) and `prev2, prev, next, count` (4 columns). Sentence start `prev` = `^`. Merge with the existing seed; never drop its lines.
 2. `assets/trained_{lang}.tsv`: `word, count`, top 10,000 per language.
-3. `Dictionary.kt`: the user's file with ONE minimal change: in `loadUser()`, load `trained_{lang}.tsv` from assets into `learned` before the user's own file. Show the diff. Change nothing else.
+3. `Dictionary.kt`: the user's file patched to load `assets/trained_{lang}.tsv` into a SEPARATE read-only `trained` map (never mixed into `learned`, `MAX_LEARNED`, `trimLearned()`, `save()`, `forget()`, `clearLearned()`, or `learnedWords()`). Show the diff. Change nothing else.
 
 Never embed training data as Kotlin literals (compiler and JVM size limits).
 
-Keep the keyboard light: per language at most 100,000 bigrams and 50,000 trigrams, minimum count 3. Skip words longer than 40 chars or containing digits or control characters, and drop links, emails and phone numbers.
+Keep the keyboard light: per language TOTAL caps of at most 30,000 bigrams and 20,000 trigrams (existing `seed_{lang}.tsv` lines preserved and subtracted from the cap), minimum count 3 (trained words: top 10,000, min count 5, scaled 2..4). Skip words longer than 40 chars or containing digits or control characters, and drop links, emails and phone numbers.
 
 ## Testing screen
 Add "جرّب المحرك" / "Try the engine": a text box that shows next-word suggestions from the trained data, plus Before / After on 5% of messages held out from training (how often the real next word was in the top 3). Report real numbers only.

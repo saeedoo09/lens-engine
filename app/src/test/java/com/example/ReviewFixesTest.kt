@@ -379,6 +379,20 @@ class ReviewFixesTest {
         ProcessingService.start(ctx, resetFirst = false)
         assertTrue("ProcessingService.isBusy() must be true immediately after start()", ProcessingService.isBusy())
         ProcessingService.cancel()
+        val intent = android.content.Intent(ctx, ProcessingService::class.java).apply {
+            action = ProcessingService.ACTION_START
+            putExtra(ProcessingService.EXTRA_RESET, false)
+        }
+        val controller = org.robolectric.Robolectric.buildService(ProcessingService::class.java, intent)
+            .create()
+            .startCommand(0, 1)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (ProcessingService.isBusy() && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        assertFalse(ProcessingService.isBusy())
+        controller.destroy()
     }
 
     @Test
