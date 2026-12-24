@@ -5,6 +5,7 @@ import com.example.data.ImportedFileEntity
 import com.example.data.TrainingHistoryEntity
 import com.example.engine.lens.ProjectInspector
 import com.example.engine.processing.ChatImporter
+import com.example.engine.train.QualityReport
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -151,6 +152,59 @@ class TrainerStateStore(context: Context) {
         }
     }
 
+    fun saveSystemFiltered(byFileName: Map<String, Int>) {
+        synchronized(this) {
+            val state = loadRawState()
+            val cleaned = byFileName.filterValues { it > 0 }
+            val obj = JSONObject()
+            for ((name, count) in cleaned) obj.put(name, count)
+            state.put("systemFiltered", obj)
+            state.put("systemFilteredTotal", cleaned.values.sum())
+            saveRawState(state)
+        }
+    }
+
+    fun systemFiltered(): Map<String, Int> = synchronized(this) {
+        val obj = loadRawState().optJSONObject("systemFiltered") ?: return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val c = obj.optInt(k, 0)
+            if (c > 0) out[k] = c
+        }
+        out
+    }
+
+    fun clearSystemFiltered() {
+        synchronized(this) {
+            val state = loadRawState()
+            state.remove("systemFiltered")
+            state.remove("systemFilteredTotal")
+            saveRawState(state)
+        }
+    }
+
+    fun saveQualityReport(report: QualityReport) {
+        synchronized(this) {
+            val state = loadRawState()
+            state.put("qualityReport", report.toJson())
+            saveRawState(state)
+        }
+    }
+
+    fun qualityReport(): QualityReport? = synchronized(this) {
+        QualityReport.fromJson(loadRawState().optJSONObject("qualityReport"))
+    }
+
+    fun clearQualityReport() {
+        synchronized(this) {
+            val state = loadRawState()
+            state.remove("qualityReport")
+            saveRawState(state)
+        }
+    }
+
     fun updateProcessingSummary(
         files: List<ImportedFileEntity>,
         messages: Int,
@@ -169,6 +223,7 @@ class TrainerStateStore(context: Context) {
     ) {
         synchronized(this) {
             val state = loadRawState()
+            val skipped = systemFiltered()
             val filesJson = JSONArray().apply {
                 for (f in files) {
                     put(JSONObject().apply {
@@ -181,6 +236,7 @@ class TrainerStateStore(context: Context) {
                         put("messages", f.messageCount)
                         put("duplicates", f.duplicateCount)
                         put("words", f.wordCount)
+                        put("systemSkipped", skipped[f.fileName] ?: 0)
                         put("errorCode", f.errorCode ?: "")
                     })
                 }

@@ -2,6 +2,9 @@ package com.example
 
 import com.example.engine.export.DictionaryPatcher
 import com.example.engine.export.ExportManager
+import com.example.engine.train.QualityItem
+import com.example.engine.train.QualityReport
+import com.example.engine.train.QualityStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,7 +92,7 @@ class DictionaryPatcherAndExportTest {
             writeText("class Dictionary { fun unrelated() = Unit }")
         }
         try {
-            ExportManager.writeExportZip(ByteArrayOutputStream(), trainedDir, badDict)
+            ExportManager.writeExportZip(ByteArrayOutputStream(), trainedDir, badDict, allowQualityOverride = true)
             org.junit.Assert.fail("Expected UnsupportedDictionaryException from ExportManager")
         } catch (e: DictionaryPatcher.UnsupportedDictionaryException) {
             assertEquals(0, e.appliedHunks)
@@ -102,7 +105,7 @@ class DictionaryPatcherAndExportTest {
         val trainedDir = tmp.newFolder("export_no_dict")
         File(trainedDir, "trained_en.tsv").writeText("custom\t3\n")
         val bos = ByteArrayOutputStream()
-        val summary = ExportManager.writeExportZip(bos, trainedDir, dictionaryFile = null)
+        val summary = ExportManager.writeExportZip(bos, trainedDir, dictionaryFile = null, allowQualityOverride = true)
         assertFalse(summary.hasPatchedDictionary)
         assertEquals(0, summary.patchAppliedHunks)
         assertFalse("patched/Dictionary.kt" in summary.entryNames)
@@ -117,7 +120,10 @@ class DictionaryPatcherAndExportTest {
         }
         val manifest = entries["manifest.json"]!!
         assertTrue(manifest.contains("\"hasPatchedDictionary\": false"))
-        assertTrue(manifest.contains("\"capMode\": \"total_per_language\""))
+        assertTrue(manifest.contains("\"capMode\": \"new_per_language\""))
+        assertTrue(manifest.contains("\"ngramScaling\": \"seed_relative\""))
+        assertTrue(manifest.contains("\"qualityGatePassed\": false"))
+        assertTrue(manifest.contains("\"qualityOverrideApplied\": true"))
     }
 
     @Test
@@ -130,7 +136,7 @@ class DictionaryPatcherAndExportTest {
         }
 
         val bos = ByteArrayOutputStream()
-        val summary = ExportManager.writeExportZip(bos, trainedDir, dictFile)
+        val summary = ExportManager.writeExportZip(bos, trainedDir, dictFile, allowQualityOverride = true)
         assertTrue(summary.hasPatchedDictionary)
         assertTrue("assets/trained_en.tsv" in summary.entryNames)
         assertTrue("assets/seed_en.tsv" in summary.entryNames)
@@ -165,7 +171,7 @@ class DictionaryPatcherAndExportTest {
         }
 
         val bos = ByteArrayOutputStream()
-        val summary = ExportManager.writeExportZip(bos, trainedDir, patchedDict)
+        val summary = ExportManager.writeExportZip(bos, trainedDir, patchedDict, allowQualityOverride = true)
         assertTrue(summary.hasPatchedDictionary)
         assertTrue(summary.alreadyPatchedDictionary)
         assertEquals(0, summary.patchAppliedHunks)
@@ -183,5 +189,97 @@ class DictionaryPatcherAndExportTest {
         val manifest = entries["manifest.json"]!!
         assertTrue(manifest.contains("\"hasPatchedDictionary\": true"))
         assertTrue(manifest.contains("\"alreadyPatchedDictionary\": true"))
+    }
+
+    private fun reportWith(status: String, count: Int = 0): QualityReport = QualityReport(
+        generatedAt = "2026-01-01 00:00",
+        items = listOf(
+            QualityItem(
+                id = "quality_check",
+                status = status,
+                summary = "synthetic test report",
+                count = count,
+                examples = if (count > 0) listOf("offending example") else emptyList()
+            )
+        )
+    )
+
+    private fun unzipEntries(bytes: ByteArray): Map<String, String> {
+        val entries = HashMap<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                entries[e.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+            }
+        }
+        return entries
+    }
+
+    @Test
+    fun `quality gate blocks export when report is missing, failed, or not run unless explicitly overridden`() {
+        val trainedDir = tmp.newFolder("export_gate")
+        File(trainedDir, "trained_en.tsv").writeText("custom\t3\n")
+        val reports = listOf(
+            null,
+            reportWith(QualityStatus.FAIL, count = 2),
+            reportWith(QualityStatus.NOT_RUN, count = 0)
+        )
+        for (report in reports) {
+            try {
+                ExportManager.writeExportZip(
+                    ByteArrayOutputStream(),
+                    trainedDir,
+                    dictionaryFile = null,
+                    qualityReport = report
+                )
+                org.junit.Assert.fail("Expected QualityGateException for report=$report")
+            } catch (e: ExportManager.QualityGateException) {
+                assertEquals(report?.failedCount ?: 0, e.qualityReport?.failedCount ?: 0)
+                assertEquals(report?.notRunCount ?: 0, e.qualityReport?.notRunCount ?: 0)
+            }
+        }
+    }
+
+    @Test
+    fun `explicit export anyway override writes manifest flags and does not claim the gate passed`() {
+        val trainedDir = tmp.newFolder("export_override")
+        File(trainedDir, "trained_en.tsv").writeText("custom\t3\n")
+        val failed = reportWith(QualityStatus.FAIL, count = 1)
+        val bos = ByteArrayOutputStream()
+        val summary = ExportManager.writeExportZip(
+            bos,
+            trainedDir,
+            dictionaryFile = null,
+            qualityReport = failed,
+            allowQualityOverride = true
+        )
+        assertTrue("manifest.json" in summary.entryNames)
+        val manifest = unzipEntries(bos.toByteArray())["manifest.json"]!!
+        assertTrue(manifest.contains("\"qualityGatePassed\": false"))
+        assertTrue(manifest.contains("\"qualityOverrideApplied\": true"))
+        assertTrue(manifest.contains("\"capMode\": \"new_per_language\""))
+        assertTrue(manifest.contains("\"status\": \"fail\""))
+        assertTrue(manifest.contains("\"summary\": \"synthetic test report\""))
+    }
+
+    @Test
+    fun `passing quality report allows normal export and embeds the report and NEW cap mode in manifest`() {
+        val trainedDir = tmp.newFolder("export_quality_pass")
+        File(trainedDir, "trained_en.tsv").writeText("custom\t3\n")
+        val passing = reportWith(QualityStatus.PASS, count = 0)
+        val bos = ByteArrayOutputStream()
+        val summary = ExportManager.writeExportZip(
+            bos,
+            trainedDir,
+            dictionaryFile = null,
+            qualityReport = passing
+        )
+        assertTrue("manifest.json" in summary.entryNames)
+        val manifest = unzipEntries(bos.toByteArray())["manifest.json"]!!
+        assertTrue(manifest.contains("\"qualityGatePassed\": true"))
+        assertTrue(manifest.contains("\"qualityOverrideApplied\": false"))
+        assertTrue(manifest.contains("\"capMode\": \"new_per_language\""))
+        assertTrue(manifest.contains("\"status\": \"pass\""))
     }
 }

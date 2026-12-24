@@ -92,7 +92,7 @@ class TrainingEngineTest {
     }
 
     @Test
-    fun `R7 total per-language caps subtract existing seed lines and skip normalized duplicates`() = runBlocking {
+    fun `caps apply to NEW entries only and skip normalized duplicates even when seed is already at cap`() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(
             ApplicationProvider.getApplicationContext(),
             TrainerDatabase::class.java
@@ -103,9 +103,11 @@ class TrainingEngineTest {
             try {
                 // Insert one bigram matching an existing seed line with different casing (should dedup)
                 sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'hello', 'world', 50)")
-                // Insert 20 new distinct bigrams (budget left will be 5 when seed has MAX_BIGRAMS - 5)
+                // Insert 20 new distinct bigrams; NEW-entry budget is the full 30,000 regardless of existing seed size
                 for (i in 1..20) {
-                    sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'p$i', 'n$i', ${40 - i})")
+                    val prev = "p" + "a".repeat(i)
+                    val next = "n" + "b".repeat(i)
+                    sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', '$prev', '$next', ${40 - i})")
                 }
                 sqLite.setTransactionSuccessful()
             } finally {
@@ -126,13 +128,123 @@ class TrainingEngineTest {
             val engine = TrainingEngine(db, lexDir, mapOf("en" to origSeed), activeDir, backups)
 
             val res = engine.run(dryRun = false)
-            assertEquals("Only remaining cap budget (5) should be added", 5, res.bigramsAdded)
+            assertEquals("NEW-entry cap must not subtract existing seed lines", 20, res.bigramsAdded)
 
             val outLines = File(activeDir, "seed_en.tsv").readLines().filter { it.isNotBlank() }
-            assertEquals(TrainingCaps.MAX_BIGRAMS, outLines.size)
+            assertEquals("Existing seed + all 20 NEW bigrams", existingCount + 20, outLines.size)
+            assertTrue("Total file size may exceed the NEW-entry cap", outLines.size > TrainingCaps.MAX_BIGRAMS)
             assertEquals("Original Hello/World line preserved verbatim", "Hello\tWorld\t9", outLines[0])
             assertTrue("Normalized duplicate 'hello\tworld' must NOT be appended", outLines.none { it.startsWith("hello\tworld\t") })
-            assertEquals(existingCount + 5, outLines.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `new n-gram counts scale relative to existing seed distribution and fall back only when seed has none`() = runBlocking {
+        val range = TrainingCaps.seedRelativeNgramRange(listOf(5, 7, 9, 11, 15, 20))
+        assertEquals(5, range.min)
+        assertEquals(20, range.max)
+        assertEquals("seed", range.source)
+        val fallback = TrainingCaps.seedRelativeNgramRange(emptyList())
+        assertEquals(TrainingCaps.NGRAM_MIN_SCALED, fallback.min)
+        assertEquals(TrainingCaps.NGRAM_MAX_SCALED, fallback.max)
+        assertEquals("default", fallback.source)
+
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val sqLite = db.openHelper.writableDatabase
+            sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'fresh', 50)")
+            sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'fresh', 'start', 100)")
+            sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'tiny', 'start', 3)")
+            val origSeed = File(tmp.root, "seed_en_scale.tsv").apply {
+                writeText(
+                    "alpha\tone\t5\nbeta\ttwo\t7\ngamma\tthree\t9\n" +
+                        "delta\tfour\t11\nepsilon\tfive\t15\nzeta\tsix\t20\n"
+                )
+            }
+            val activeDir = tmp.newFolder("active_scale")
+            val backups = BackupManager(tmp.newFolder("backups_scale"), activeDir)
+            val engine = TrainingEngine(db, tmp.newFolder("lex_scale"), mapOf("en" to origSeed), activeDir, backups)
+            val res = engine.run(dryRun = false)
+            assertEquals(2, res.bigramsAdded)
+            val lines = File(activeDir, "seed_en.tsv").readLines().filter { it.isNotBlank() }
+            val counts = lines.drop(6).associate { line ->
+                val p = line.split('\t')
+                "${p[0]} ${p[1]}" to p[2].toInt()
+            }
+            assertEquals(20, counts["fresh start"])
+            assertEquals(5, counts["tiny start"])
+            assertTrue(counts.values.all { it in range.min..range.max })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `polluted entity system and wrong-script rows are excluded from trained outputs`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            TrainerDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val sqLite = db.openHelper.writableDatabase
+            sqLite.beginTransaction()
+            try {
+                // English words: clean + entity artifacts + wrong-script Arabic
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'cleanword', 50)")
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'quot', 50)")
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'apos', 40)")
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'amp', 30)")
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', '#39', 25)")
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('en', 'مرحبا', 60)")
+                // Arabic words: clean + wrong-script Latin
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('ar', 'كلمة', 50)")
+                sqLite.execSQL("INSERT INTO word_counts(lang, word, count) VALUES('ar', 'hello', 60)")
+                // English bigrams: clean + system marker + wrong script + entity token
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'changed', 'name', 50)")
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'مرحبا', 'world', 40)")
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'quot', 'world', 30)")
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'user', 'changed', 20)")
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('en', 'good', 'morning', 20)")
+                // Arabic bigrams: clean + wrong script
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('ar', 'hello', 'world', 30)")
+                sqLite.execSQL("INSERT INTO bigram_counts(lang, prev, next, count) VALUES('ar', 'صباح', 'الخير', 20)")
+                // English trigrams: clean + system + wrong script
+                sqLite.execSQL("INSERT INTO trigram_counts(lang, prev2, prev, next, count) VALUES('en', 'user', 'changed', 'name', 15)")
+                sqLite.execSQL("INSERT INTO trigram_counts(lang, prev2, prev, next, count) VALUES('en', 'see', 'you', 'soon', 10)")
+                sqLite.execSQL("INSERT INTO trigram_counts(lang, prev2, prev, next, count) VALUES('en', 'مرحبا', 'good', 'morning', 5)")
+                // Arabic trigrams: clean + wrong script
+                sqLite.execSQL("INSERT INTO trigram_counts(lang, prev2, prev, next, count) VALUES('ar', 'hello', 'world', 'test', 10)")
+                sqLite.execSQL("INSERT INTO trigram_counts(lang, prev2, prev, next, count) VALUES('ar', 'يوم', 'جديد', 'سعيد', 8)")
+                sqLite.setTransactionSuccessful()
+            } finally {
+                sqLite.endTransaction()
+            }
+            val activeDir = tmp.newFolder("active_clean")
+            val backups = BackupManager(tmp.newFolder("backups_clean"), activeDir)
+            val engine = TrainingEngine(db, tmp.newFolder("lex_clean"), emptyMap(), activeDir, backups)
+            val res = engine.run(dryRun = false)
+            assertEquals(2, res.wordsAdded)
+            assertEquals(2, res.bigramsAdded)
+            assertEquals(2, res.trigramsAdded)
+
+            val trainedEn = File(activeDir, "trained_en.tsv").readLines().filter { it.isNotBlank() }
+            assertEquals(listOf("cleanword"), trainedEn.map { it.split('\t')[0] })
+            val seedEn = File(activeDir, "seed_en.tsv").readLines().filter { it.isNotBlank() }
+            assertEquals(setOf("good\tmorning", "see\tyou\tsoon"), seedEn.map { it.split('\t').take(if (it.split('\t').size == 3) 2 else 3).joinToString("\t") }.toSet())
+            assertTrue(seedEn.none { it.contains("quot") || it.contains("changed") || it.contains("مرحبا") })
+
+            val trainedAr = File(activeDir, "trained_ar.tsv").readLines().filter { it.isNotBlank() }
+            assertEquals(listOf("كلمة"), trainedAr.map { it.split('\t')[0] })
+            val seedAr = File(activeDir, "seed_ar.tsv").readLines().filter { it.isNotBlank() }
+            assertEquals(2, seedAr.size)
+            assertTrue(seedAr.any { it.startsWith("صباح\tالخير\t") })
+            assertTrue(seedAr.any { it.startsWith("يوم\tجديد\tسعيد\t") })
+            assertTrue(seedAr.none { it.contains("hello") })
         } finally {
             db.close()
         }

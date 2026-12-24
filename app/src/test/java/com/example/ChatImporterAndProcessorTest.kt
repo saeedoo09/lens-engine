@@ -74,6 +74,42 @@ class ChatImporterAndProcessorTest {
     }
 
     @Test
+    fun `system and service messages are excluded from counts and attributed to source files`() = runBlocking {
+        val polluted = buildString {
+            append("hello world\n")
+            append("alice joined the group\n")
+            append("User 6089024441 changed name from A to B\n")
+            append("Alice pinned a message\n")
+            append("good morning\n")
+        }
+        val clean = "clean chat line\n"
+        importer.importStreams(
+            listOf(
+                Triple("polluted.txt", polluted.toByteArray().size.toLong()) {
+                    ByteArrayInputStream(polluted.toByteArray(Charsets.UTF_8))
+                },
+                Triple("clean.txt", clean.toByteArray().size.toLong()) {
+                    ByteArrayInputStream(clean.toByteArray(Charsets.UTF_8))
+                }
+            )
+        )
+        val stats = engine.processAll(TextProcessor.Options(removeDuplicates = false))
+        val files = db.dao().getAllFiles()
+        val pollutedId = files.first { it.fileName == "polluted.txt" }.id
+        val cleanId = files.first { it.fileName == "clean.txt" }.id
+        assertEquals(3, stats.messages)
+        assertEquals(3, stats.systemSkipped)
+        assertEquals(3, stats.systemSkippedByFile[pollutedId])
+        assertEquals(0, stats.systemSkippedByFile[cleanId] ?: 0)
+
+        val words = db.dao().getTopWords("en", minCount = 1, limit = 100).map { it.word.lowercase() }.toSet()
+        assertTrue("Expected clean words in $words", words.containsAll(setOf("hello", "world", "good", "morning", "clean", "chat", "line")))
+        for (forbidden in listOf("alice", "joined", "group", "changed", "pinned", "message", "user", "name")) {
+            assertTrue("System-message word '$forbidden' must not be trained; words=$words", forbidden !in words)
+        }
+    }
+
+    @Test
     fun `enforces 200 file limit during chat import`() = runBlocking {
         val items = (1..201).map { i ->
             Triple("c$i.txt", 12L) { ByteArrayInputStream("hello world $i".toByteArray()) }

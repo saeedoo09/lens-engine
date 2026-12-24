@@ -1,6 +1,6 @@
 package com.example.engine.export
 
-import com.example.engine.train.BackupManager
+import com.example.engine.train.QualityReport
 import com.example.engine.train.TrainingCaps
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,6 +22,11 @@ import java.util.zip.ZipOutputStream
  * - manifest.json (approved caps, SHA-256 checksums, counts, eval/impact summary)
  */
 object ExportManager {
+    class QualityGateException(
+        val qualityReport: QualityReport?,
+        message: String
+    ) : IllegalStateException(message)
+
     data class ExportSummary(
         val entryNames: List<String>,
         val totalBytes: Long,
@@ -35,8 +40,25 @@ object ExportManager {
         output: OutputStream,
         trainedDir: File,
         dictionaryFile: File?,
-        extraMetadata: JSONObject = JSONObject()
+        extraMetadata: JSONObject = JSONObject(),
+        qualityReport: QualityReport? = null,
+        allowQualityOverride: Boolean = false
     ): ExportSummary {
+        if (qualityReport == null || !qualityReport.allPassed) {
+            if (!allowQualityOverride) {
+                val reason = when {
+                    qualityReport == null -> "no Quality check report is available"
+                    qualityReport.notRunCount > 0 -> "the Quality check has ${qualityReport.notRunCount} item(s) not run"
+                    else -> "the Quality check failed ${qualityReport.failedCount} item(s)"
+                }
+                throw QualityGateException(
+                    qualityReport,
+                    "Export blocked: $reason. Run a real training with Quality check or explicitly choose Export anyway."
+                )
+            }
+        }
+        val overrideApplied = allowQualityOverride && (qualityReport == null || !qualityReport.allPassed)
+
         val entries = ArrayList<Pair<String, ByteArray>>()
 
         val tsvFiles = trainedDir.listFiles()
@@ -78,8 +100,16 @@ object ExportManager {
                 put("maxBigrams", TrainingCaps.MAX_BIGRAMS)
                 put("maxTrigrams", TrainingCaps.MAX_TRIGRAMS)
                 put("ngramScaleRange", "${TrainingCaps.NGRAM_MIN_SCALED}..${TrainingCaps.NGRAM_MAX_SCALED}")
-                put("capMode", "total_per_language")
+                put("capMode", "new_per_language")
+                put("ngramScaling", "seed_relative")
             })
+            put("qualityGatePassed", qualityReport?.allPassed == true)
+            put("qualityOverrideApplied", overrideApplied)
+            if (qualityReport != null) {
+                put("qualityCheck", qualityReport.toJson())
+            } else {
+                put("qualityCheck", JSONObject.NULL)
+            }
             put("hasPatchedDictionary", hasPatchedDict)
             put("alreadyPatchedDictionary", alreadyPatchedDict)
             put("patchAppliedHunks", patchHunks)

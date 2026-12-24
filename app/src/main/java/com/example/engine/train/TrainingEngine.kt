@@ -8,6 +8,8 @@ import com.example.engine.lens.LexReader
 import com.example.engine.lens.Norm
 import com.example.engine.port.EnginePort
 import com.example.engine.port.TrainedLexiconStore
+import com.example.engine.processing.SystemMessageFilter
+import com.example.engine.processing.TextProcessor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -19,10 +21,13 @@ import java.util.Locale
 
 /**
  * Executes Dry Run and Real training against the approved Stage 3 contract:
- * - Uses [TrainingCaps] strictly as TOTAL per-language caps: 10k trained words (min 5, scaled 2..4),
- *   30k total bigrams & 20k total trigrams (min 3, log-scaled 1..12).
- * - Preserves existing project seed_{lang}.tsv lines and counts verbatim; subtracts existing valid
- *   n-gram counts from the cap and skips normalized duplicates.
+ * - Uses [TrainingCaps] as NEW-entry per-language caps: up to 10k NEW trained words (min 5, scaled 2..4)
+ *   and up to 30k NEW bigrams / 20k NEW trigrams (min 3), independent of how many lines the original
+ *   seed already contains.
+ * - Preserves existing project seed_{lang}.tsv lines and counts verbatim and skips duplicates.
+ * - New n-gram counts are scaled relative to the existing seed distribution of the same language and
+ *   n-gram type instead of the tiny default 1..12 range.
+ * - Only script-pure, non-entity, non-system-message tokens can enter output files.
  * - Dry Run touches zero files in [activeOutDir] and creates zero backups.
  * - Real Run snapshots the ENTIRE [activeOutDir] with SHA-256 verification, writes ALL new files
  *   into a staging directory, and swaps staged -> live with automatic rollback on failure.
@@ -63,6 +68,7 @@ class TrainingEngine(
         val totalLoadMs: Long,
         val totalHeapDeltaBytes: Long,
         val perLang: List<LangSummary>,
+        val originalSeedLines: Map<String, List<String>> = emptyMap(),
         val cancelled: Boolean = false
     )
 
@@ -112,20 +118,55 @@ class TrainingEngine(
         var totalLoadMs = 0L
         var totalHeapDelta = 0L
 
+        val originalSeedLines = LinkedHashMap<String, List<String>>()
+
         for ((idx, lang) in langs.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (isCancelled()) return cancelledResult(dryRun, dateLabel)
             onProgress?.invoke(10 + (idx * 65 / maxOf(langs.size, 1)), lang.uppercase(Locale.US))
 
-            val topWords = dao.getTopWords(lang, TrainingCaps.MIN_WORD_COUNT, TrainingCaps.MAX_TRAINED_WORDS)
-                .filter { TrainedLexiconStore.isSafeTsvToken(it.word) }
-            val topBigrams = dao.getTopBigrams(lang, TrainingCaps.MIN_NGRAM_COUNT, TrainingCaps.MAX_BIGRAMS)
-                .filter { TrainedLexiconStore.isSafeTsvToken(it.prev) && TrainedLexiconStore.isSafeTsvToken(it.next) }
-            val topTrigrams = dao.getTopTrigrams(lang, TrainingCaps.MIN_NGRAM_COUNT, TrainingCaps.MAX_TRIGRAMS)
+            // Read original project seed first: its line count informs how many raw DB rows we must
+            // inspect to fill the NEW-entry cap, and its count distribution anchors n-gram scaling.
+            val origSeedFile = projectSeedFiles[lang]?.takeIf { it.isFile }
+            val origSeedText = origSeedFile?.readText(Charsets.UTF_8).orEmpty()
+            val origSeedLines = if (origSeedText.isBlank()) {
+                emptyList()
+            } else {
+                origSeedText.lineSequence()
+                    .map { it.removePrefix("\uFEFF").trimEnd('\r') }
+                    .filter { it.isNotBlank() }
+                    .toList()
+            }
+            originalSeedLines[lang] = origSeedLines
+            val origSeedData = if (origSeedFile != null) {
+                TrainedLexiconStore.loadSeedTsv(lang, origSeedFile)
+            } else {
+                TrainedLexiconStore.SeedData()
+            }
+            val existingBiCount = origSeedData.rawBigramKeys.size
+            val existingTriCount = origSeedData.rawTrigramKeys.size
+
+            // New-entry caps are independent of existing seed size. Fetch enough raw rows so seed
+            // duplicates / filtered artifacts cannot starve the budget before it is filled.
+            val wordQueryLimit = TrainingCaps.MAX_TRAINED_WORDS * 3
+            val biQueryLimit = existingBiCount + TrainingCaps.MAX_BIGRAMS + 20_000
+            val triQueryLimit = existingTriCount + TrainingCaps.MAX_TRIGRAMS + 20_000
+
+            val topWords = dao.getTopWords(lang, TrainingCaps.MIN_WORD_COUNT, wordQueryLimit)
+                .filter { isCleanWordToken(lang, it.word) }
+                .take(TrainingCaps.MAX_TRAINED_WORDS)
+            val topBigrams = dao.getTopBigrams(lang, TrainingCaps.MIN_NGRAM_COUNT, biQueryLimit)
                 .filter {
-                    TrainedLexiconStore.isSafeTsvToken(it.prev2) &&
-                        TrainedLexiconStore.isSafeTsvToken(it.prev) &&
-                        TrainedLexiconStore.isSafeTsvToken(it.next)
+                    isCleanContextToken(lang, it.prev, allowStart = true) &&
+                        isCleanWordToken(lang, it.next) &&
+                        !SystemMessageFilter.isSystemTrainedTokens(lang, listOf(it.prev, it.next))
+                }
+            val topTrigrams = dao.getTopTrigrams(lang, TrainingCaps.MIN_NGRAM_COUNT, triQueryLimit)
+                .filter {
+                    isCleanContextToken(lang, it.prev2, allowStart = true) &&
+                        isCleanContextToken(lang, it.prev, allowStart = true) &&
+                        isCleanWordToken(lang, it.next) &&
+                        !SystemMessageFilter.isSystemTrainedTokens(lang, listOf(it.prev2, it.prev, it.next))
                 }
 
             val maxWordRaw = topWords.maxOfOrNull { it.count } ?: TrainingCaps.MIN_WORD_COUNT
@@ -139,27 +180,9 @@ class TrainingEngine(
             }
             val trainedText = if (trainedLines.isEmpty()) "" else trainedLines.joinToString("\n") + "\n"
 
-            // Preserve original seed_{lang}.tsv lines and counts verbatim; enforce TOTAL per-language caps (R7)
-            val origSeedFile = projectSeedFiles[lang]?.takeIf { it.isFile }
-            val origSeedText = origSeedFile?.readText(Charsets.UTF_8).orEmpty()
-            val origSeedLines = if (origSeedText.isBlank()) {
-                emptyList()
-            } else {
-                origSeedText.lineSequence()
-                    .map { it.removePrefix("\uFEFF").trimEnd('\r') }
-                    .filter { it.isNotBlank() }
-                    .toList()
-            }
-            val origSeedData = if (origSeedFile != null) {
-                TrainedLexiconStore.loadSeedTsv(lang, origSeedFile)
-            } else {
-                TrainedLexiconStore.SeedData()
-            }
-
-            val existingBiCount = origSeedData.rawBigramKeys.size
-            val existingTriCount = origSeedData.rawTrigramKeys.size
-            val biBudget = (TrainingCaps.MAX_BIGRAMS - existingBiCount).coerceAtLeast(0)
-            val triBudget = (TrainingCaps.MAX_TRIGRAMS - existingTriCount).coerceAtLeast(0)
+            // Existing project seed lines and counts are preserved verbatim; caps apply to NEW lines.
+            val biRange = TrainingCaps.seedRelativeNgramRange(TrainingCaps.extractBigramCounts(origSeedLines))
+            val triRange = TrainingCaps.seedRelativeNgramRange(TrainingCaps.extractTrigramCounts(origSeedLines))
 
             val seenNormBi = HashSet(origSeedData.normBigramKeys)
             val seenNormTri = HashSet(origSeedData.normTrigramKeys)
@@ -167,24 +190,24 @@ class TrainingEngine(
             val newSeedLines = ArrayList<String>()
             var biAdded = 0
             for (bg in topBigrams) {
-                if (biAdded >= biBudget) break
+                if (biAdded >= TrainingCaps.MAX_BIGRAMS) break
                 val prevNorm = if (bg.prev == TrainedLexiconStore.START) TrainedLexiconStore.START else Norm.of(lang, bg.prev)
                 val nextNorm = Norm.of(lang, bg.next)
                 if ((bg.prev to bg.next) in origSeedData.rawBigramKeys) continue
                 if (!seenNormBi.add(prevNorm to nextNorm)) continue
-                val scaled = TrainingCaps.scaleNgramCount(bg.count, maxBiRaw)
+                val scaled = TrainingCaps.scaleNgramCount(bg.count, maxBiRaw, biRange)
                 newSeedLines += "${bg.prev}\t${bg.next}\t$scaled"
                 biAdded++
             }
             var triAdded = 0
             for (tg in topTrigrams) {
-                if (triAdded >= triBudget) break
+                if (triAdded >= TrainingCaps.MAX_TRIGRAMS) break
                 val p2Norm = Norm.of(lang, tg.prev2)
                 val p1Norm = Norm.of(lang, tg.prev)
                 val nNorm = Norm.of(lang, tg.next)
                 if (Triple(tg.prev2, tg.prev, tg.next) in origSeedData.rawTrigramKeys) continue
                 if (!seenNormTri.add(Triple(p2Norm, p1Norm, nNorm))) continue
-                val scaled = TrainingCaps.scaleNgramCount(tg.count, maxTriRaw)
+                val scaled = TrainingCaps.scaleNgramCount(tg.count, maxTriRaw, triRange)
                 newSeedLines += "${tg.prev2}\t${tg.prev}\t${tg.next}\t$scaled"
                 triAdded++
             }
@@ -344,7 +367,8 @@ class TrainingEngine(
             totalHoldoutAvailable = totalHoldoutAvailable,
             totalLoadMs = totalLoadMs,
             totalHeapDeltaBytes = totalHeapDelta,
-            perLang = perLang
+            perLang = perLang,
+            originalSeedLines = originalSeedLines
         )
     }
 
@@ -365,6 +389,20 @@ class TrainingEngine(
         perLang = emptyList(),
         cancelled = true
     )
+
+    private fun isCleanWordToken(lang: String, token: String): Boolean =
+        TrainedLexiconStore.isSafeTsvToken(token) &&
+            TextProcessor.isValidWord(token) &&
+            !TextProcessor.isHtmlEntityArtifactToken(token) &&
+            SystemMessageFilter.isSystemMessage(token).not() &&
+            TextProcessor.isWordInLangScript(lang, token)
+
+    private fun isCleanContextToken(lang: String, token: String, allowStart: Boolean): Boolean =
+        if (allowStart && token == TrainedLexiconStore.START) {
+            true
+        } else {
+            isCleanWordToken(lang, token)
+        }
 
     private fun writeAtomic(target: File, text: String) {
         target.parentFile?.mkdirs()

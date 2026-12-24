@@ -57,6 +57,8 @@ const btn=(n,f)=>`<button class="p" onclick="${f}">${n}</button>`;
 const sw=(on,f)=>`<input type="checkbox" class="sw" ${on?'checked':''} onchange="${f};tick()">`;
 const empty=x=>card(`<div class="mu">${x}</div>`);
 const setOpt=(k,v)=>{OPT[k]=!!v;if(k==='haptics')hap=!!v;call('setOption',k,!!v)};
+const askRetrain=()=>ask(t('سيتم مسح كل العدّادات السابقة وإعادة معالجة كل الملفات ثم التدريب من الصفر. متابعة؟','Previous counts will be cleared, all files reprocessed, then training runs from scratch. Continue?'),()=>call('retrainFromScratch'));
+const askExportAnyway=()=>ask(t('هل أنت متأكد من التصدير رغم فشل أو عدم اكتمال فحص الجودة؟','Export anyway despite failing or incomplete Quality check?'),()=>call('exportEngineAnyway'));
 
 const stageLabel=st=>{
   const m={
@@ -65,7 +67,8 @@ const stageLabel=st=>{
     building_lex:['جاري بناء القاموس...','Building lexicon...'],
     importing_chats:['جاري استيراد المحادثات...','Importing chats...'],
     processing_chats:['جاري معالجة المحادثات...','Processing chats...'],
-    training:['جاري تنفيذ التدريب...','Running training...']
+    training:['جاري تنفيذ التدريب...','Running training...'],
+    quality_check:['جاري تشغيل فحص الجودة...','Running Quality check...']
   };
   return m[st]?t(m[st][0],m[st][1]):t('جاري العمل...','Working...');
 };
@@ -110,13 +113,14 @@ const impView=()=>{
   const summary=(list.length)?card(
     `<div class="g">${stat(t('الملفات','Files'),'0','fileCount')+stat(t('الرسائل','Messages'),'0','messages')+stat(t('الكلمات','Words'),'0','extracted')+stat(t('مكرر','Duplicates'),'0','duplicates')}</div>`
     +row(t('الحجم الكلي','Total size'),`<b>${fmtB(D.totalImportBytes||0)} / 100 MB</b>`)
+    +((D.systemFilteredTotal||0)>0?row(t('رسائل النظام/الخدمة المحذوفة','System/service messages skipped'),`<b>${fmtN(D.systemFilteredTotal)}</b>`):'')
   ):'';
   const itemsCard=list.length?card(
     list.map(f=>{
       const zero=(f.status==='done'&&Number(f.messages||0)===0)||f.errorCode==='zero_messages';
       const statusIcon=f.status==='error'||zero?'!':f.status==='done'?'✓':f.status==='processing'?'…':t('منتظر','Pending');
       return row(
-        `${esc(f.name)}<br><small class="mu">${esc(f.format||'')} · ${fmtB(f.sizeBytes)} · ${esc(f.encoding)} · ${fmtN(f.messages)} ${t('رسالة','msg')} · ${fmtN(f.duplicates)} ${t('مكرر','dup')}</small>`
+        `${esc(f.name)}<br><small class="mu">${esc(f.format||'')} · ${fmtB(f.sizeBytes)} · ${esc(f.encoding)} · ${fmtN(f.messages)} ${t('رسالة','msg')} · ${fmtN(f.duplicates)} ${t('مكرر','dup')}${(f.systemSkipped||0)>0?` · ${fmtN(f.systemSkipped)} ${t('رسالة نظام محذوفة','system skipped')}`:''}</small>`
         +(zero?`<br><small class="warn">${t('تحذير: 0 رسالة مستخرجة','Warning: 0 messages extracted')}</small>`:''),
         `<span class="meta"><small>${statusIcon}</small><button onclick="rmFile(${f.id})">${t('حذف','Remove')}</button></span>`
       );
@@ -150,6 +154,43 @@ const histView=()=>{
   return card(h.map(x=>row(`${esc(x.date)}<br><small class="mu">${x.mode==='dry'?t('تجربة','Dry run'):t('تدريب','Training')} · +${fmtN(x.words)} / ${fmtN(x.bigrams)} / ${fmtN(x.trigrams)}</small>`,esc(x.resultCode||''))).join(''));
 };
 
+const qLabel=st=>st==='pass'?t('ناجح','PASS'):st==='fail'?t('فشل','FAIL'):t('لم يُشغّل','NOT RUN');
+const qualityView=()=>{
+  const q=D.qualityReport;
+  if(!q)return empty(t('لم يتم تشغيل فحص الجودة بعد. نفّذ تدريبًا فعليًا (ليس Dry Run) لتشغيله تلقائيًا على ملفات الإخراج الحقيقية.','Quality check has not run yet. Run a real training (not Dry Run) to execute it automatically on the real output files.'))
+    +card(btn(t('تصدير على أي حال','Export anyway'),"askExportAnyway()")+btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
+  const items=q.items||[];
+  const passCount=items.filter(x=>x.status==='pass').length;
+  const failCount=Number(q.failedCount||0), notRunCount=Number(q.notRunCount||0);
+  const allOk=!!q.allPassed&&items.length>0;
+  let html=card(`<div class="r" style="padding-top:0;border:0"><b>${t('نتيجة فحص الجودة','Quality check result')}</b><b class="${allOk?'':'warn'}">${allOk?t('ناجح','PASS'):t('غير مكتمل / فشل','FAILED / INCOMPLETE')}</b></div>`
+    +`<small class="mu">${esc(q.generatedAt||'')} · ${t('ناجح','Passed')}: ${fmtN(passCount)} · ${t('فشل','Failed')}: ${fmtN(failCount)} · ${t('لم يُشغّل','Not run')}: ${fmtN(notRunCount)}</small>`);
+  const langs=q.perLang||[];
+  if(langs.length){
+    html+=card(`<b>${t('الإضافات الفعلية الجديدة لكل لغة','Actual NEW additions per language')}</b>`
+      +langs.map(l=>row(`<b>${esc((l.lang||'').toUpperCase())}</b><br><small class="mu">${t('كلمات جديدة','NEW words')}: +${fmtN(l.newWords)} · ${t('أزواج جديدة','NEW bigrams')}: +${fmtN(l.newBigrams)} (${t('موجودة','existing')} ${fmtN(l.existingBigrams)}) · ${t('ثلاثيات جديدة','NEW trigrams')}: +${fmtN(l.newTrigrams)} (${t('موجودة','existing')} ${fmtN(l.existingTrigrams)})</small>`,`<small class="mu">${fmtN(l.bigramRangeMin)}..${fmtN(l.bigramRangeMax)} / ${fmtN(l.trigramRangeMin)}..${fmtN(l.trigramRangeMax)}</small>`)).join('')
+      +`<small class="mu">${t('النطاقات نسبة إلى توزيع البذرة لنفس اللغة والنوع','Ranges are seed-relative per language and n-gram type')}</small>`);
+  }
+  html+=items.map(it=>{
+    const st=it.status==='pass'?'pass':it.status==='fail'?'fail':'not_run';
+    const icon=st==='pass'?'✓':st==='fail'?'✕':'–';
+    const ex=(it.examples||[]).slice(0,10);
+    return card(`<div class="r" style="padding-top:0;border:0;align-items:flex-start"><b>${esc(it.id)}</b><span class="${st==='pass'?'':'warn'}"><b>${icon} ${qLabel(st)}</b>${Number(it.count||0)?` · ${fmtN(it.count)}`:''}</span></div>`
+      +`<small class="mu">${esc(it.summary||'')}</small>`
+      +(ex.length?`<pre class="diff" style="max-height:32vh">${esc(ex.join('\n'))}</pre>`:''));
+  }).join('');
+  const sf=q.systemFiltered||{};
+  const sfKeys=Object.keys(sf);
+  if(sfKeys.length){
+    html+=card(`<b>${t('الملفات التي حُذفت منها رسائل النظام','Files with filtered system/service messages')}</b>`+sfKeys.map(k=>row(esc(k),`<b>${fmtN(sf[k])}</b>`)).join(''));
+  }
+  const exportBtn=allOk
+    ?btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")
+    :btn(t('تصدير على أي حال','Export anyway'),"askExportAnyway()");
+  html+=card(exportBtn
+    +btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
+  return html;
+};
 let tryLang='ar',tryP2='',tryP1='',tryPx='',tryData=null,evalData=null,diffData=null;
 const tryView=()=>{
   const disclaimer=card(`<small class="mu">${t('تنبيه: هذه محاكاة لمنطق توقع الكلمة التالية في Lens وليست لوحة المفاتيح نفسها. إكمال البدايات تقريبي بدون تصحيح الأخطاء الإملائية.','Note: port of Lens next-word scoring, not the keyboard itself. Prefix suggestions are an approximation without edit-distance typo fixes.')}</small>`);
@@ -191,14 +232,15 @@ const S={
 home:['الرئيسية','Dashboard',()=>card(row(t('حالة المحرك','Engine status'),`<b>${D.engine?esc(D.engine):t('غير متصل','Not connected')}</b>`)+btn(t('اختيار ملف المحرك','Choose engine ZIP'),'pick()'))+`<div class="g">${stat(t('الكلمات','Words'),'—','words')+stat(t('الأزواج','Word Pairs'),'—','pairs')+stat(t('اللغات','Languages'),'—','langCount')+stat(t('آخر تدريب','Last training'),'—','lastTraining')}</div>`+card(go('exp',t('مستكشف المحرك','Engine Explorer'))+go('langs',t('إحصائيات اللغات','Language Statistics')))],
 imp:['استيراد المحادثات','Import',impView],
 proc:['معالجة البيانات','Data Processing',()=>card([['cleanText','تنظيف النصوص','Clean text'],['removeEmpty','إزالة الفارغ','Remove empty'],['removeDuplicates','إزالة المكرر','Remove duplicates'],['keepDiacritics','الحفاظ على التشكيل','Keep diacritics']].map(x=>row(t(x[1],x[2]),sw(OPT[x[0]],`setOpt('${x[0]}',this.checked)`))).join('')+((D.importedFiles&&D.importedFiles.length)?btn(t('إعادة المعالجة بالإعدادات دي','Reprocess with these settings'),"call('startProcessing')"):''))+`<div class="g">${stat(t('الرسائل','Messages'),'—','messages')+stat(t('الكلمات','Words'),'—','extracted')+stat(t('مكرر','Duplicates'),'—','duplicates')+stat(t('أزواج','Pairs'),'—','extractedPairs')}</div>`+btn(t('مراجعة التدريب','Review training'),"nav('train')")],
-train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btn(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btn(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')"))],
+train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btn(t('عرض تقرير فحص الجودة','View Quality check report'),"nav('quality')")+btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btn(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btn(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')")+btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"))],
+quality:['فحص الجودة','Quality check',qualityView],
 try:['تجربة المحرك','Try Engine',tryView],
 diff:['فرق تعديل Dictionary.kt','Dictionary.kt Diff',diffView],
 exp:['مستكشف المحرك','Engine Explorer',expView],
 langs:['إحصائيات اللغات','Languages',langsView],
 hist:['سجل التدريب','Training History',histView],
 set:['الإعدادات','Settings',()=>card(row(t('ملف المحرك','Engine file'),`<button onclick="pick()">${t('اختيار','Choose')}</button>`)+row(t('اهتزاز خفيف','Haptics'),sw(hap,"setOpt('haptics',this.checked)"))+row(t('استعادة نسخة احتياطية','Restore backup'),`<button onclick="ask(t('متأكد من استعادة النسخة الاحتياطية؟','Restore the previous backup?'),()=>call('restoreBackup'))">${t('استعادة','Restore')}</button>`)+row(t('مسح البيانات المستوردة','Clear imported data'),`<button onclick="ask(t('متأكد من مسح كل المحادثات والعدّادات المستوردة؟','Clear all imported chats and counts?'),()=>call('clearImportedData'))">${t('مسح','Clear')}</button>`))+card(`<b>Lens Engine Trainer</b><p class="mu">${t('تحليل وتدريب محرك لوحة مفاتيح Lens','Analyse and train the Lens keyboard engine')}</p><div style="display:flex;gap:12px;align-items:end">${logo(72)+logo(48)+logo(28)}</div>`)],
-more:['المزيد','More',()=>card(['proc','exp','langs','try','diff','hist','set'].map(k=>go(k,t(S[k][0],S[k][1]))).join(''))]
+more:['المزيد','More',()=>card(['proc','quality','exp','langs','try','diff','hist','set'].map(k=>go(k,t(S[k][0],S[k][1]))).join(''))]
 };
 
 function drawWork(){
@@ -267,7 +309,7 @@ window.Lens={
     if(onlyWorkTick&&!running)drawWork();else draw();
   },
   progress(p){pct=p;draw()},
-  done(o){running=false;pct=100;draw()},
+  done(o){running=false;pct=100;if(o&&o.hasQuality&&s!=='quality'){stack.push(s);s='quality'}draw()},
   error(m){running=false;alertMsg(m);draw()},
   tryResult(o){tryData=o;draw()},
   evalResult(o){evalData=o;draw()},

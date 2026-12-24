@@ -24,7 +24,9 @@ class ChatProcessorEngine(
         val messages: Int,
         val duplicates: Int,
         val words: Int,
-        val pairs: Int
+        val pairs: Int,
+        val systemSkipped: Int = 0,
+        val systemSkippedByFile: Map<Long, Int> = emptyMap()
     )
 
     suspend fun processAll(
@@ -65,6 +67,8 @@ class ChatProcessorEngine(
         var totalWordsAll = files.sumOf { it.wordCount }
         var totalPairsAll = files.sumOf { it.pairCount }
         var filesDone = files.count { it.status == "done" }
+        var totalSystemSkipped = 0
+        val systemSkippedByFile = LinkedHashMap<Long, Int>()
 
         val insertWordStmt = sqLiteDb.compileStatement(
             "INSERT OR REPLACE INTO word_counts(lang, word, count) " +
@@ -110,12 +114,14 @@ class ChatProcessorEngine(
                 var fWords = fileEntity.wordCount
                 var fPairs = fileEntity.pairCount
                 var fLines = fileEntity.processedLines
+                var fSystem = 0
 
                 var committedMessages = fMessages
                 var committedDups = fDups
                 var committedWords = fWords
                 var committedPairs = fPairs
                 var committedLines = fLines
+                var committedSystem = fSystem
 
                 val wordsBatch = HashMap<Pair<String, String>, Int>(4096)
                 val bigramsBatch = HashMap<Triple<String, String, String>, Int>(4096)
@@ -208,6 +214,8 @@ class ChatProcessorEngine(
                     committedWords = fWords
                     committedPairs = fPairs
                     committedLines = fLines
+                    committedSystem = fSystem
+                    systemSkippedByFile[fileEntity.id] = fSystem
 
                     val pct = (((filesDone.toFloat() + 0.5f) / maxOf(files.size, 1)) * 100f).toInt().coerceIn(1, 99)
                     onProgress?.invoke(pct, fileEntity.fileName, totalMessagesAll)
@@ -233,7 +241,14 @@ class ChatProcessorEngine(
                         isCancelled = isCancelled,
                         onMessage = { rawMsg, cursorLine ->
                             fLines = cursorLine
-                            val processed = TextProcessor.process(rawMsg, options) ?: return@parse
+                            val decoded = TextProcessor.decodeHtmlEntities(rawMsg)
+                            if (TextProcessor.isSystemMessage(decoded)) {
+                                fSystem++
+                                totalSystemSkipped++
+                                systemSkippedByFile[fileEntity.id] = fSystem
+                                return@parse
+                            }
+                            val processed = TextProcessor.process(decoded, options) ?: return@parse
                             if (options.removeDuplicates) {
                                 val alreadySeen = !seenBatch.add(processed.dedupHash) ||
                                     existsInSeenTable(sqLiteDb, processed.dedupHash)
@@ -308,6 +323,7 @@ class ChatProcessorEngine(
                     }
 
                     val finalErrorCode = if (fMessages == 0) "zero_messages" else null
+                    systemSkippedByFile[fileEntity.id] = fSystem
                     flushBatch("done", finalErrorCode)
                     dao.updateFileProgress(
                         id = fileEntity.id,
@@ -329,6 +345,9 @@ class ChatProcessorEngine(
                     totalDupsAll -= (fDups - committedDups)
                     totalWordsAll -= (fWords - committedWords)
                     totalPairsAll -= (fPairs - committedPairs)
+                    totalSystemSkipped -= (fSystem - committedSystem)
+                    fSystem = committedSystem
+                    systemSkippedByFile[fileEntity.id] = committedSystem
                     dao.updateFileProgress(
                         id = fileEntity.id,
                         status = "error",
@@ -355,7 +374,9 @@ class ChatProcessorEngine(
             messages = totalMessagesAll,
             duplicates = totalDupsAll,
             words = totalWordsAll,
-            pairs = totalPairsAll
+            pairs = totalPairsAll,
+            systemSkipped = totalSystemSkipped,
+            systemSkippedByFile = systemSkippedByFile
         )
     }
 
