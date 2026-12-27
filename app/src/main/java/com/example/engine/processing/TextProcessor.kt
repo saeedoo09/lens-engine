@@ -27,7 +27,8 @@ object TextProcessor {
         val trigrams: List<Triple<String, String, String>>
     )
 
-    private val URL_REGEX = Regex("""(?i)\b(?:https?://|www\.)\S+|\b[a-z0-9-]+\.(?:com|net|org|io|eg|me|co|edu|gov|app)(?:/\S*)?""")
+    private val URL_REGEX = Regex("""(?i)\b(?:https?://|www\.)\S+|\b[a-z0-9-]+\.(?:com|net|org|io|eg|me|co|edu|gov|app|ly|tk|xyz)(?:/\S*)?""")
+    private val BANNED_URL_TOKENS = setOf("http", "https", "www")
     private val EMAIL_REGEX = Regex("""(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}""")
     private val PHONE_REGEX = Regex("""\+?\d[\d\s\-().]{6,}\d""")
     private val INVISIBLE_REGEX = Regex("""[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]""")
@@ -124,6 +125,9 @@ object TextProcessor {
         return tokens.any { isHtmlEntityArtifactToken(it) }
     }
 
+    /** True when the text has a link; used to drop link-spam messages completely. */
+    fun containsLink(raw: String): Boolean = URL_REGEX.containsMatchIn(EMAIL_REGEX.replace(raw, " "))
+
     fun cleanMessage(raw: String, options: Options): String {
         var text = decodeHtmlEntities(raw).replace(INVISIBLE_REGEX, "")
         if (options.cleanText) {
@@ -210,6 +214,7 @@ object TextProcessor {
 
     fun isValidWord(word: String): Boolean {
         if (word.isEmpty() || word.length > MAX_WORD_LEN) return false
+        if (word.lowercase(java.util.Locale.US) in BANNED_URL_TOKENS) return false
         var hasLetter = false
         for (c in word) {
             if (c.isDigit() || Character.isISOControl(c) || c == '\t' || c == '\n' || c == '\r' || c == '\u0001') {
@@ -235,6 +240,7 @@ object TextProcessor {
     fun process(raw: String, options: Options): ProcessedMessage? {
         val decoded = decodeHtmlEntities(raw)
         if (SystemMessageFilter.isSystemMessage(decoded)) return null
+        if (options.cleanText && containsLink(decoded)) return null
         val cleaned = cleanMessage(decoded, options)
         if (options.removeEmpty && cleaned.isEmpty()) return null
         if (cleaned.isEmpty()) return null

@@ -7,10 +7,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStreamReader
-import java.nio.ByteBuffer
-import java.nio.CharBuffer
 import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
 
 /**
  * Extensible streaming chat parser registry.
@@ -26,69 +23,68 @@ interface ChatParser {
         isCancelled: () -> Boolean,
         onMessage: (message: String, cursorLine: Long) -> Unit
     )
+
+    fun parseWithSender(
+        file: File,
+        charset: Charset,
+        skipLines: Long = 0L,
+        isCancelled: () -> Boolean,
+        onMessage: (sender: String?, message: String, cursorLine: Long) -> Unit
+    ) = parse(file, charset, skipLines, isCancelled) { msg, line ->
+        onMessage(null, msg, line)
+    }
 }
 
 object ChatParserRegistry {
-    private val parsers: MutableList<ChatParser> = mutableListOf(
-        WhatsAppTxtParser(),
-        InstagramJsonParser(),
-        ChatGptJsonParser(),
-        ClaudeJsonParser(),
-        TelegramJsonParser(),
-        GenericJsonParser(),
-        UnknownJsonParser(),
-        PlainTxtParser()
-    )
+    private val customParsers: MutableList<ChatParser> = mutableListOf()
+    private val whatsAppParser = WhatsAppTxtParser()
+    private val instagramParser = InstagramMessengerJsonParser()
+    private val telegramParser = TelegramJsonParser()
+    private val chatGptParser = ChatGptJsonParser()
+    private val claudeParser = ClaudeJsonParser()
+    private val genericJsonParser = GenericJsonParser()
+    private val unknownJsonParser = UnknownJsonParser()
+    private val plainTxtParser = PlainTxtParser()
 
     fun register(parser: ChatParser) {
-        parsers.add(0, parser)
+        customParsers.add(0, parser)
     }
 
     fun selectParser(file: File, charset: Charset): ChatParser {
-        val sample = readSampleLines(file, charset)
-        return parsers.firstOrNull { it.canParse(file.name, sample) } ?: PlainTxtParser()
-    }
-
-    internal fun readSampleLines(
-        file: File,
-        charset: Charset,
-        maxChars: Int = 128 * 1024,
-        maxLines: Int = 512
-    ): List<String> {
-        val out = ArrayList<String>(32)
+        val sample = ArrayList<String>(64)
         openBomStrippedReader(file, charset, 16 * 1024).use { r ->
-            val buf = CharArray(4096)
-            val current = StringBuilder()
-            var total = 0
-            while (out.size < maxLines && total < maxChars) {
-                val want = minOf(buf.size, maxChars - total)
-                val n = r.read(buf, 0, want)
-                if (n < 0) break
-                total += n
-                var i = 0
-                while (i < n && out.size < maxLines) {
-                    val c = buf[i++]
-                    if (c == '\n') {
-                        out += current.toString().trimEnd('\r')
-                        current.setLength(0)
-                    } else {
-                        current.append(c)
-                    }
-                }
+            var lines = 0
+            while (lines < 64) {
+                val line = r.readLine() ?: break
+                sample += line
+                lines++
             }
-            if (out.size < maxLines && current.isNotEmpty()) out += current.toString().trimEnd('\r')
         }
-        return out
+        customParsers.firstOrNull { it.canParse(file.name, sample) }?.let { return it }
+
+        if (file.name.lowercase().endsWith(".json")) {
+            return when (JsonFormatDetector.detect(file, charset)) {
+                JsonFormatDetector.Detected.INSTAGRAM -> instagramParser
+                JsonFormatDetector.Detected.TELEGRAM -> telegramParser
+                JsonFormatDetector.Detected.CHATGPT -> chatGptParser
+                JsonFormatDetector.Detected.CLAUDE -> claudeParser
+                JsonFormatDetector.Detected.GENERIC -> genericJsonParser
+                JsonFormatDetector.Detected.UNKNOWN -> unknownJsonParser
+            }
+        }
+
+        if (whatsAppParser.canParse(file.name, sample)) return whatsAppParser
+        return plainTxtParser
     }
 }
 
 class WhatsAppTxtParser : ChatParser {
     override val id = "whatsapp_txt"
 
-    // Applied after normalizing Arabic/Persian digits, Arabic comma, spaces and bidi marks.
-    // Matches Android ("12/20/26, 4:15 PM - Sender: msg") and iOS ("[20/12/2026, 16:15:02] Sender: msg").
+    // Normalized header (ASCII digits, ASCII comma, bidi marks stripped) for Android & iOS exports
     private val headerRegex = Regex(
-        """^(?:\[[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4},?[\s]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[\s]*[APMapmصم]{1,2}\.?)?\][\s]+|[0-9]{1,4}[./-][0-9]{1,2}[./-][0-9]{1,4},?[\s]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[\s]*[APMapmصم]{1,2}\.?)?[\s]*[-–][\s]*)(.*)$"""
+        """^(?:\[\d{1,4}[./-]\d{1,2}[./-]\d{1,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[ap]\.?m\.?|ص|م|صباحا|صباحاً|مساء|مساءً))?\]\s+|\d{1,4}[./-]\d{1,2}[./-]\d{1,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[ap]\.?m\.?|ص|م|صباحا|صباحاً|مساء|مساءً))?\s*[-–]\s*)(.*)$""",
+        RegexOption.IGNORE_CASE
     )
     private val systemNoise = listOf(
         "<media omitted>",
@@ -104,15 +100,20 @@ class WhatsAppTxtParser : ChatParser {
         "null",
         "تم حذف هذه الرسالة",
         "الوسائط غير مضمنة",
-        "الرسائل والمكالمات مشفرة تمامًا بين الطرفين"
+        "الصورة غير مضمنة",
+        "الفيديو غير مضمن",
+        "الملف الصوتي غير مضمن",
+        "الملصق غير مضمن",
+        "المستند غير مضمن",
+        "الرسائل والمكالمات مشفرة تمامًا بين الطرفين",
+        "الرسائل والمكالمات مشفرة تماما بين الطرفين"
     )
 
     override fun canParse(fileName: String, sampleLines: List<String>): Boolean {
         if (!fileName.lowercase().endsWith(".txt")) return false
         return sampleLines.any { line ->
-            val normalized = normalizeHeaderLine(line)
-            headerRegex.matches(normalized.text) &&
-                (normalized.text.contains(',') || normalized.text.startsWith('['))
+            val (norm, _) = normalizeForHeader(line)
+            headerRegex.matches(norm) && (norm.contains(',') || norm.startsWith('['))
         }
     }
 
@@ -122,17 +123,28 @@ class WhatsAppTxtParser : ChatParser {
         skipLines: Long,
         isCancelled: () -> Boolean,
         onMessage: (String, Long) -> Unit
+    ) = parseWithSender(file, charset, skipLines, isCancelled) { _, msg, line -> onMessage(msg, line) }
+
+    override fun parseWithSender(
+        file: File,
+        charset: Charset,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (sender: String?, message: String, cursorLine: Long) -> Unit
     ) {
         var lineNo = 0L
         var lastConsumedLine = 0L
+        var currentSender: String? = null
         val current = StringBuilder()
         fun emit() {
             if (current.isEmpty()) return
             val msg = current.toString().trim()
+            val sender = currentSender
             current.setLength(0)
-            val low = msg.lowercase().replace("\u200E", "").replace("\u200F", "").trim()
+            currentSender = null
+            val low = stripBidi(msg).lowercase().trim()
             if (msg.isNotEmpty() && systemNoise.none { low.contains(it) }) {
-                onMessage(msg, lastConsumedLine)
+                onMessage(sender, msg, lastConsumedLine)
             }
         }
 
@@ -142,17 +154,21 @@ class WhatsAppTxtParser : ChatParser {
                 val line = r.readLine() ?: break
                 lineNo++
                 if (lineNo <= skipLines) continue
-                val normalized = normalizeHeaderLine(line)
-                val m = headerRegex.matchEntire(normalized.text)
+                val (norm, origMap) = normalizeForHeader(line)
+                val m = headerRegex.matchEntire(norm)
                 if (m != null) {
                     emit()
-                    val bodyNorm = m.groupValues[1]
-                    val bodyNormStart = normalized.text.length - bodyNorm.length
-                    val colonIdx = bodyNorm.indexOf(": ")
+                    val bodyGroup = m.groups[1]
+                    val origBody = if (bodyGroup != null && bodyGroup.range.first <= norm.length) {
+                        line.substring(origMap[bodyGroup.range.first])
+                    } else {
+                        ""
+                    }
+                    val colonIdx = origBody.indexOf(": ")
                     if (colonIdx >= 0) {
-                        val rawStartNorm = bodyNormStart + colonIdx + 2
-                        val rawStart = normalized.originalIndex(rawStartNorm, line.length)
-                        current.append(line.substring(rawStart))
+                        val senderClean = stripBidi(origBody.substring(0, colonIdx)).trim().ifBlank { null }
+                        currentSender = senderClean
+                        current.append(origBody.substring(colonIdx + 2))
                         lastConsumedLine = lineNo
                     }
                 } else if (current.isNotEmpty()) {
@@ -163,18 +179,304 @@ class WhatsAppTxtParser : ChatParser {
             emit()
         }
     }
+
+    private fun isBidiOrBom(c: Char): Boolean =
+        c == '\u200E' || c == '\u200F' || c == '\u061C' ||
+            c == '\uFEFF' || c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
+
+    private fun stripBidi(s: String): String {
+        val sb = StringBuilder(s.length)
+        for (c in s) if (!isBidiOrBom(c)) sb.append(c)
+        return sb.toString()
+    }
+
+    private fun normalizeForHeader(line: String): Pair<String, IntArray> {
+        val sb = StringBuilder(line.length)
+        val map = IntArray(line.length + 1)
+        for (i in line.indices) {
+            val c = line[i]
+            if (isBidiOrBom(c)) continue
+            val out = when (c) {
+                in '\u0660'..'\u0669' -> ('0' + (c - '\u0660'))
+                in '\u06F0'..'\u06F9' -> ('0' + (c - '\u06F0'))
+                '،' -> ','
+                '\u00A0', '\u202F' -> ' '
+                else -> c
+            }
+            map[sb.length] = i
+            sb.append(out)
+        }
+        map[sb.length] = line.length
+        return sb.toString() to map
+    }
+}
+
+/**
+ * Supports both single-chat Telegram JSON (`messages[]`) and full account exports
+ * (`chats.list[].messages[]` and `left_chats.list[].messages[]`).
+ */
+class TelegramJsonParser : ChatParser {
+    override val id = "telegram_json"
+
+    override fun canParse(fileName: String, sampleLines: List<String>): Boolean {
+        if (!fileName.lowercase().endsWith(".json")) return false
+        val joined = sampleLines.joinToString("\n")
+        return joined.contains("\"messages\"") && !joined.contains("\"sender_name\"") &&
+            !joined.contains("\"timestamp_ms\"") && (joined.contains("\"from\"") || joined.contains("\"date\"") || joined.contains("\"chats\""))
+    }
+
+    override fun parse(
+        file: File,
+        charset: Charset,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (String, Long) -> Unit
+    ) = parseWithSender(file, charset, skipLines, isCancelled) { _, msg, line -> onMessage(msg, line) }
+
+    override fun parseWithSender(
+        file: File,
+        charset: Charset,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (sender: String?, message: String, cursorLine: Long) -> Unit
+    ) {
+        var index = 0L
+        JsonReader(openBomStrippedReader(file, charset, 32 * 1024)).use { reader ->
+            reader.isLenient = true
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) return
+            reader.beginObject()
+            while (reader.hasNext() && !isCancelled()) {
+                when (reader.nextName()) {
+                    "messages" -> {
+                        index = readMessagesArray(reader, index, skipLines, isCancelled, onMessage)
+                    }
+                    "chats", "left_chats" -> {
+                        index = readChatsContainer(reader, index, skipLines, isCancelled, onMessage)
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+        }
+    }
+
+    private fun readChatsContainer(
+        reader: JsonReader,
+        startIndex: Long,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (String?, String, Long) -> Unit
+    ): Long {
+        var index = startIndex
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue()
+            return index
+        }
+        reader.beginObject()
+        while (reader.hasNext() && !isCancelled()) {
+            when (reader.nextName()) {
+                "list" -> {
+                    if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                        reader.beginArray()
+                        while (reader.hasNext() && !isCancelled()) {
+                            if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                reader.beginObject()
+                                while (reader.hasNext() && !isCancelled()) {
+                                    when (reader.nextName()) {
+                                        "messages" -> index = readMessagesArray(reader, index, skipLines, isCancelled, onMessage)
+                                        else -> reader.skipValue()
+                                    }
+                                }
+                                reader.endObject()
+                            } else {
+                                reader.skipValue()
+                            }
+                        }
+                        reader.endArray()
+                    } else {
+                        reader.skipValue()
+                    }
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+        return index
+    }
+
+    private fun readMessagesArray(
+        reader: JsonReader,
+        startIndex: Long,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (String?, String, Long) -> Unit
+    ): Long {
+        var index = startIndex
+        if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+            reader.skipValue()
+            return index
+        }
+        reader.beginArray()
+        while (reader.hasNext() && !isCancelled()) {
+            val (sender, msg) = readTelegramMessage(reader)
+            index++
+            if (index > skipLines && !msg.isNullOrBlank()) {
+                onMessage(sender, msg, index)
+            }
+        }
+        reader.endArray()
+        return index
+    }
+
+    private fun readTelegramMessage(reader: JsonReader): Pair<String?, String?> {
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue()
+            return null to null
+        }
+        var type: String? = null
+        var text: String? = null
+        var from: String? = null
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "type" -> type = if (reader.peek() == JsonToken.STRING) reader.nextString() else { reader.skipValue(); null }
+                "from" -> from = if (reader.peek() == JsonToken.STRING) reader.nextString().trim().ifBlank { null } else { reader.skipValue(); null }
+                "text" -> text = readFlexibleText(reader)
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+        return if (type == null || type == "message") from to text else null to null
+    }
+}
+
+class GenericJsonParser : ChatParser {
+    override val id = "generic_json"
+
+    override fun canParse(fileName: String, sampleLines: List<String>): Boolean = false
+
+    override fun parse(
+        file: File,
+        charset: Charset,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (String, Long) -> Unit
+    ) = parseWithSender(file, charset, skipLines, isCancelled) { _, msg, line -> onMessage(msg, line) }
+
+    override fun parseWithSender(
+        file: File,
+        charset: Charset,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (sender: String?, message: String, cursorLine: Long) -> Unit
+    ) {
+        var index = 0L
+        val firstNonWs = readFirstNonWhitespace(file, charset)
+        if (firstNonWs == '[') {
+            JsonReader(openBomStrippedReader(file, charset, 32 * 1024)).use { reader ->
+                reader.isLenient = true
+                reader.beginArray()
+                while (reader.hasNext() && !isCancelled()) {
+                    val (sender, msg) = readGenericElement(reader)
+                    index++
+                    if (index > skipLines && !msg.isNullOrBlank()) onMessage(sender, msg, index)
+                }
+                reader.endArray()
+            }
+            return
+        }
+
+        val parsedRoot = runCatching {
+            JsonReader(openBomStrippedReader(file, charset, 32 * 1024)).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) return@use false
+                reader.beginObject()
+                var foundArray = false
+                while (reader.hasNext() && !isCancelled()) {
+                    val name = reader.nextName()
+                    if ((name == "messages" || name == "data" || name == "items") && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                        foundArray = true
+                        reader.beginArray()
+                        while (reader.hasNext() && !isCancelled()) {
+                            val (sender, msg) = readGenericElement(reader)
+                            index++
+                            if (index > skipLines && !msg.isNullOrBlank()) onMessage(sender, msg, index)
+                        }
+                        reader.endArray()
+                    } else {
+                        reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                foundArray
+            }
+        }.getOrDefault(false)
+
+        if (!parsedRoot && !isCancelled()) {
+            var lineNo = 0L
+            openBomStrippedReader(file, charset, 32 * 1024).use { r ->
+                while (!isCancelled()) {
+                    val line = r.readLine() ?: break
+                    lineNo++
+                    if (lineNo <= skipLines || line.isBlank()) continue
+                    val parsed = runCatching {
+                        org.json.JSONObject(line).let { obj ->
+                            val msg = obj.optString("text").ifBlank {
+                                obj.optString("message").ifBlank {
+                                    obj.optString("body").ifBlank { obj.optString("content") }
+                                }
+                            }
+                            val sender = obj.optString("sender").ifBlank {
+                                obj.optString("from").ifBlank { obj.optString("author") }
+                            }.ifBlank { null }
+                            sender to msg
+                        }
+                    }.getOrNull()
+                    if (parsed != null && parsed.second.isNotBlank()) onMessage(parsed.first, parsed.second, lineNo)
+                }
+            }
+        }
+    }
+
+    private fun readGenericElement(reader: JsonReader): Pair<String?, String?> = when (reader.peek()) {
+        JsonToken.STRING -> null to reader.nextString()
+        JsonToken.BEGIN_OBJECT -> {
+            var found: String? = null
+            var sender: String? = null
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "text", "message", "body", "content" -> {
+                        val candidate = readFlexibleText(reader)
+                        if (found.isNullOrBlank() && !candidate.isNullOrBlank()) found = candidate
+                    }
+                    "sender", "from", "author" -> {
+                        if (reader.peek() == JsonToken.STRING) {
+                            sender = reader.nextString().trim().ifBlank { null }
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            sender to found
+        }
+        else -> {
+            reader.skipValue()
+            null to null
+        }
+    }
 }
 
 class PlainTxtParser : ChatParser {
     override val id = "plain_txt"
 
-    private val leadingTimestamp = Regex("""^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?\s*[-:]?\s*""")
-    private val senderPrefixRegex = Regex("""^([^:\n]{1,30}):\s+""")
-    private val commonLabels = setOf(
-        "word", "note", "notes", "todo", "tip", "warning", "important", "time", "date",
-        "from", "to", "subject", "summary", "title", "question", "answer", "example",
-        "definition", "meaning", "translation", "url", "link", "file", "code", "error"
+    private val isoTimestampSenderRegex = Regex(
+        """^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?\s*[-–:]\s*(?:([\p{L}][\p{L}\p{M}0-9 ._\-]{0,29}):\s+)?(.*)$"""
     )
+    private val senderOnlyRegex = Regex("""^([\p{L}][\p{L}\p{M}0-9 ._\-]{0,29}):\s+(\S.*)$""")
 
     override fun canParse(fileName: String, sampleLines: List<String>): Boolean = true
 
@@ -184,51 +486,70 @@ class PlainTxtParser : ChatParser {
         skipLines: Long,
         isCancelled: () -> Boolean,
         onMessage: (String, Long) -> Unit
+    ) = parseWithSender(file, charset, skipLines, isCancelled) { _, msg, line -> onMessage(msg, line) }
+
+    override fun parseWithSender(
+        file: File,
+        charset: Charset,
+        skipLines: Long,
+        isCancelled: () -> Boolean,
+        onMessage: (sender: String?, message: String, cursorLine: Long) -> Unit
     ) {
-        val hasSenders = clearlyHasSenderNames(file, charset)
+        val stripSenderPrefix = detectHasSenderPrefixes(file, charset)
         var lineNo = 0L
         openBomStrippedReader(file, charset, 32 * 1024).use { r ->
             while (!isCancelled()) {
                 val line = r.readLine() ?: break
                 lineNo++
                 if (lineNo <= skipLines || line.isBlank()) continue
-                val msg = if (hasSenders) {
-                    val withoutTs = leadingTimestamp.replace(line, "")
-                    senderPrefixRegex.replace(withoutTs, "").trim()
-                } else {
-                    line.trim()
+                val tsMatch = isoTimestampSenderRegex.matchEntire(line)
+                if (tsMatch != null) {
+                    val sender = tsMatch.groupValues[1].trim().ifBlank { null }
+                    val msg = tsMatch.groupValues[2].trim()
+                    if (msg.isNotEmpty()) onMessage(sender, msg, lineNo)
+                    continue
                 }
-                if (msg.isNotEmpty()) onMessage(msg, lineNo)
+                if (stripSenderPrefix) {
+                    val sm = senderOnlyRegex.matchEntire(line)
+                    if (sm != null) {
+                        val sender = sm.groupValues[1].trim().ifBlank { null }
+                        val msg = sm.groupValues[2].trim()
+                        if (msg.isNotEmpty()) onMessage(sender, msg, lineNo)
+                        continue
+                    }
+                }
+                val msg = line.trim()
+                if (msg.isNotEmpty()) onMessage(null, msg, lineNo)
             }
         }
     }
 
-    private fun clearlyHasSenderNames(file: File, charset: Charset): Boolean {
-        var nonBlank = 0
-        var prefixed = 0
-        val senders = HashSet<String>()
+    /**
+     * Only strip "Name: " prefixes when the file clearly looks like a chat log with recurring
+     * short sender names (>= 3 matches, >= 60% of sampled non-empty lines, and repeated senders).
+     */
+    private fun detectHasSenderPrefixes(file: File, charset: Charset): Boolean {
+        var total = 0
+        var matched = 0
+        val counts = HashMap<String, Int>()
         openBomStrippedReader(file, charset, 16 * 1024).use { r ->
-            while (nonBlank < 400) {
+            while (total < 200) {
                 val line = r.readLine() ?: break
                 if (line.isBlank()) continue
-                nonBlank++
-                val name = senderName(line) ?: continue
-                prefixed++
-                senders += name.lowercase()
+                total++
+                val m = senderOnlyRegex.matchEntire(line) ?: continue
+                val prefix = m.groupValues[1].trim()
+                if (prefix.split(' ').size <= 3) {
+                    matched++
+                    val k = prefix.lowercase()
+                    counts[k] = (counts[k] ?: 0) + 1
+                }
             }
         }
-        return prefixed >= 2 && senders.size >= 2 && prefixed * 5 >= nonBlank * 2
-    }
-
-    private fun senderName(line: String): String? {
-        val withoutTs = leadingTimestamp.replace(line, "")
-        val m = senderPrefixRegex.find(withoutTs) ?: return null
-        val name = m.groupValues[1].trim()
-        if (name.isEmpty() || name.length > 30) return null
-        if (name.any { it.isDigit() } || name.contains("://")) return null
-        if (name.none { it.isLetter() }) return null
-        if (name.lowercase() in commonLabels) return null
-        return name
+        if (matched < 3) return false
+        if (matched * 10 < total * 6) return false
+        val hasRepeat = counts.values.any { it >= 2 }
+        return hasRepeat || (matched >= 4 && counts.size <= 3)
     }
 }
 
@@ -238,33 +559,39 @@ internal fun readFlexibleText(reader: JsonReader): String? = when (reader.peek()
         val sb = StringBuilder()
         reader.beginArray()
         while (reader.hasNext()) {
-            if (reader.peek() == JsonToken.NULL) {
-                reader.skipValue()
-            } else {
-                val part = readFlexibleText(reader)
-                if (part != null) sb.append(part)
+            when (reader.peek()) {
+                JsonToken.STRING -> sb.append(reader.nextString())
+                JsonToken.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "text" && reader.peek() == JsonToken.STRING) {
+                            sb.append(reader.nextString())
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                }
+                else -> reader.skipValue()
             }
         }
         reader.endArray()
         sb.toString()
     }
-    JsonToken.BEGIN_OBJECT -> {
-        val sb = StringBuilder()
-        reader.beginObject()
-        while (reader.hasNext()) {
-            if (reader.nextName() == "text") {
-                val part = readFlexibleText(reader)
-                if (part != null) sb.append(part)
-            } else {
-                reader.skipValue()
-            }
-        }
-        reader.endObject()
-        sb.toString()
-    }
     else -> {
         reader.skipValue()
         null
+    }
+}
+
+internal fun readFirstNonWhitespace(file: File, charset: Charset): Char {
+    openBomStrippedReader(file, charset, 1024).use { r ->
+        while (true) {
+            val c = r.read()
+            if (c < 0) return '\u0000'
+            val ch = c.toChar()
+            if (!ch.isWhitespace() && ch != '\uFEFF') return ch
+        }
     }
 }
 
@@ -279,90 +606,4 @@ internal fun openBomStrippedReader(file: File, charset: Charset, bufferSize: Int
         buffered.reset()
     }
     return buffered
-}
-
-private class NormalizedHeaderLine(
-    val text: String,
-    private val originalIndices: IntArray
-) {
-    fun originalIndex(normalizedIndex: Int, originalLength: Int): Int =
-        if (normalizedIndex in originalIndices.indices) originalIndices[normalizedIndex] else originalLength
-}
-
-private fun isBidiOrFormatMark(c: Char): Boolean =
-    c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\u200E' || c == '\u200F' ||
-        c == '\u061C' || c == '\uFEFF' ||
-        c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
-
-private fun normalizeHeaderLine(line: String): NormalizedHeaderLine {
-    val sb = StringBuilder(line.length)
-    val indices = ArrayList<Int>(line.length)
-    for (i in line.indices) {
-        val c = line[i]
-        if (isBidiOrFormatMark(c)) continue
-        val mapped = when (c) {
-            in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
-            in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
-            '\u060C' -> ','
-            '\u00A0', '\u202F' -> ' '
-            else -> c
-        }
-        sb.append(mapped)
-        indices += i
-    }
-    return NormalizedHeaderLine(sb.toString(), indices.toIntArray())
-}
-
-private val CP1252: Charset = runCatching { Charset.forName("windows-1252") }.getOrDefault(Charsets.ISO_8859_1)
-
-/**
- * Repairs common UTF-8-as-Latin-1/Windows-1252 mojibake such as Ù…Ø±ØØ¨Ø§ -> مرحبا.
- * Only accepts a round-trip when it reduces suspicious mojibake characters.
- */
-internal fun repairMojibake(text: String): String {
-    if (text.isEmpty()) return text
-    val originalScore = mojibakeScore(text)
-    if (originalScore == 0) return text
-    var best: String? = null
-    var bestScore = originalScore
-    for (cs in listOf(CP1252, Charsets.ISO_8859_1)) {
-        val bytes = encodeStrict(text, cs) ?: continue
-        val decoded = decodeUtf8Strict(bytes) ?: continue
-        if (decoded == text) continue
-        val score = mojibakeScore(decoded)
-        if (score < bestScore) {
-            best = decoded
-            bestScore = score
-        }
-    }
-    return best ?: text
-}
-
-private fun mojibakeScore(text: String): Int {
-    var score = 0
-    for (c in text) {
-        if (c == '\u00C3' || c == '\u00C2' || c == '\u00D8' || c == '\u00D9' ||
-            c == '\u00D0' || c == '\u00D1' || c == '\uFFFD'
-        ) score++
-    }
-    if (text.contains("â€")) score++
-    if (text.contains("ï»¿")) score++
-    return score
-}
-
-private fun encodeStrict(text: String, charset: Charset): ByteArray? {
-    val encoder = charset.newEncoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-    return runCatching {
-        val buf = encoder.encode(CharBuffer.wrap(text))
-        ByteArray(buf.remaining()).also { buf.get(it) }
-    }.getOrNull()
-}
-
-private fun decodeUtf8Strict(bytes: ByteArray): String? {
-    val decoder = Charsets.UTF_8.newDecoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-    return runCatching { decoder.decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull()
 }

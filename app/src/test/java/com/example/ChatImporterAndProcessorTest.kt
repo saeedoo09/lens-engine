@@ -152,7 +152,7 @@ class ChatImporterAndProcessorTest {
         val sb = StringBuilder(totalMsgs * 28)
         for (i in 0 until totalMsgs) {
             sb.append("hello lens keyboard user ")
-            sb.append(i % 200)
+            sb.append(i)
             sb.append(" test\n")
         }
         val bytes = sb.toString().toByteArray(Charsets.UTF_8)

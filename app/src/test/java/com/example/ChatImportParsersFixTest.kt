@@ -3,7 +3,7 @@ package com.example
 import com.example.engine.processing.ChatGptJsonParser
 import com.example.engine.processing.ChatParserRegistry
 import com.example.engine.processing.ClaudeJsonParser
-import com.example.engine.processing.InstagramJsonParser
+import com.example.engine.processing.InstagramMessengerJsonParser
 import com.example.engine.processing.PlainTxtParser
 import com.example.engine.processing.TelegramJsonParser
 import com.example.engine.processing.WhatsAppTxtParser
@@ -118,7 +118,7 @@ class ChatImportParsersFixTest {
         f.writeText(json.toString(), Charsets.UTF_8)
 
         val parser = ChatParserRegistry.selectParser(f, Charsets.UTF_8)
-        assertTrue(parser is InstagramJsonParser)
+        assertTrue(parser is InstagramMessengerJsonParser)
         val out = ArrayList<String>()
         parser.parse(f, Charsets.UTF_8, 0L, { false }) { msg, _ -> out += msg }
         assertEquals(listOf(expectedArabic, "Hello from Messenger"), out)
@@ -173,7 +173,7 @@ class ChatImportParsersFixTest {
         assertTrue(parser is ChatGptJsonParser)
         val out = ArrayList<String>()
         parser.parse(f, Charsets.UTF_8, 0L, { false }) { msg, _ -> out += msg }
-        assertEquals(listOf("What is Lens?", "Lens is an engine.", "Second conversation"), out)
+        assertEquals(listOf("What is Lens?", "Second conversation"), out)
     }
 
     @Test
@@ -208,7 +208,7 @@ class ChatImportParsersFixTest {
         val out = ArrayList<String>()
         parser.parse(f, Charsets.UTF_8, 0L, { false }) { msg, _ -> out += msg }
         assertEquals(
-            listOf("Hello Claude", "Hello human, how can I help?", "Second chat message"),
+            listOf("Hello Claude", "Second chat message"),
             out
         )
     }

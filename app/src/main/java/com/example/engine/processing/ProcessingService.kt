@@ -154,9 +154,14 @@ class ProcessingService : Service() {
 
         try {
             val engine = ChatProcessorEngine(TrainerDatabase.get(this))
+            val onlyMy = store.isOnlyMyMessages()
+            val mySenders = store.getMySendersOrNull()
             val stats = engine.processAll(
                 options = options,
                 resetFirst = resetFirst,
+                allowedSenders = if (onlyMy) (mySenders ?: emptySet()) else mySenders,
+                excludedFileIds = store.getExcludedFileIds(),
+                onlyMyMessages = onlyMy,
                 isCancelled = { cancelEpoch.get() != myCancelEpoch || runGeneration.get() != myGen },
                 onProgress = { pct, fileName, msgs ->
                     if (runGeneration.get() != myGen) return@processAll

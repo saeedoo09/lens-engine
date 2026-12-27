@@ -23,6 +23,7 @@ class TrainerBridge(
         fun onCancelWork()
         fun onRestoreBackup()
         fun onExportEngine()
+        fun onExportGlassBackup()
         fun onExportEngineAnyway()
         fun onTryEngine()
         fun onTryPredict(lang: String, prefix: String, prev2: String, prev: String)
@@ -33,6 +34,9 @@ class TrainerBridge(
         fun onSetTheme(theme: String)
         fun onSetScreen(screen: String, canGoBack: Boolean)
         fun onHaptic()
+        fun onScanSenders()
+        fun onSetSenderFilter(enabled: Boolean, sendersJson: String, excludedIdsJson: String)
+        fun onClearSkippedFiles()
     }
 
     @JavascriptInterface fun uiReady() = callbacks.onUiReady()
@@ -49,6 +53,7 @@ class TrainerBridge(
     @JavascriptInterface fun cancelWork() = callbacks.onCancelWork()
     @JavascriptInterface fun restoreBackup() = callbacks.onRestoreBackup()
     @JavascriptInterface fun exportEngine() = callbacks.onExportEngine()
+    @JavascriptInterface fun exportGlassBackup() = callbacks.onExportGlassBackup()
     @JavascriptInterface fun exportEngineAnyway() = callbacks.onExportEngineAnyway()
     @JavascriptInterface fun tryEngine() = callbacks.onTryEngine()
     @JavascriptInterface fun tryPredict(lang: String, prefix: String, prev2: String, prev: String) =
@@ -60,4 +65,8 @@ class TrainerBridge(
     @JavascriptInterface fun setTheme(theme: String) = callbacks.onSetTheme(theme)
     @JavascriptInterface fun setScreen(screen: String, canGoBack: Boolean) = callbacks.onSetScreen(screen, canGoBack)
     @JavascriptInterface fun haptic() = callbacks.onHaptic()
+    @JavascriptInterface fun scanSenders() = callbacks.onScanSenders()
+    @JavascriptInterface fun setSenderFilter(enabled: Boolean, sendersJson: String, excludedIdsJson: String) =
+        callbacks.onSetSenderFilter(enabled, sendersJson, excludedIdsJson)
+    @JavascriptInterface fun clearSkippedFiles() = callbacks.onClearSkippedFiles()
 }

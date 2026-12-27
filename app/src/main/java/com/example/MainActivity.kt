@@ -26,6 +26,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.data.TrainerDatabase
 import com.example.engine.export.DictionaryPatcher
 import com.example.engine.export.ExportManager
+import com.example.engine.export.GlassBackupExporter
 import com.example.engine.io.SafeZipExtractor
 import com.example.engine.lens.LexBuilder
 import com.example.engine.lens.LexReader
@@ -35,6 +36,7 @@ import com.example.engine.port.EnginePort
 import com.example.engine.port.TrainedLexiconStore
 import com.example.engine.processing.ChatImporter
 import com.example.engine.processing.ProcessingService
+import com.example.engine.processing.SenderScanner
 import com.example.engine.train.BackupManager
 import com.example.engine.train.QualityCheckEngine
 import com.example.engine.train.QualityItem
@@ -118,6 +120,12 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         val override = pendingExportOverride
         pendingExportOverride = false
         if (uri != null) handleExportZip(uri, override)
+    }
+
+    private val exportGlassBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) handleExportGlassBackup(uri)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -297,9 +305,12 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     database.dao().clearSeenMessages()
                     database.dao().clearHoldout()
                 }
+                stateStore.clearSenderData()
                 refreshDatabaseSummary()
                 pushState()
             } else {
+                val scan = withContext(Dispatchers.IO) { SenderScanner.scan(remaining) }
+                stateStore.saveSenderScan(scan)
                 refreshDatabaseSummary()
                 pushState()
                 startProcessingWithPermission(resetFirst = true)
@@ -324,6 +335,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 dao.clearHoldout()
                 File(filesDir, "imported_chats").deleteRecursively()
             }
+            stateStore.clearSenderData()
             stateStore.clearSystemFiltered()
             refreshDatabaseSummary()
             pushState()
@@ -521,6 +533,30 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         }
     }
 
+    override fun onExportGlassBackup() {
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        lifecycleScope.launch {
+            val allFiles = withContext(Dispatchers.IO) { database.dao().getAllFiles() }
+            if (allFiles.isEmpty()) {
+                pushError(localizeError("backup_export_no_chats"))
+                return@launch
+            }
+            val detected = stateStore.buildStateJson().let {
+                runCatching { JSONObject(it).optJSONArray("detectedSenders")?.length() ?: 0 }.getOrDefault(0)
+            }
+            if (detected > 0 && stateStore.getMySendersOrNull() == null) {
+                pushError(localizeError("backup_export_pick_sender"))
+                return@launch
+            }
+            runOnUiThread {
+                exportGlassBackupLauncher.launch(GlassBackupExporter.FILE_NAME)
+            }
+        }
+    }
+
     override fun onTryEngine() {
         evalJs("window.Lens&&window.Lens.nav&&window.Lens.nav('try')")
     }
@@ -683,6 +719,56 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         }
     }
 
+    override fun onScanSenders() {
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        workActive = true
+        workCancelled.set(false)
+        pushWork(true, 10, "scanning_senders", "")
+        lifecycleScope.launch {
+            try {
+                val scan = withContext(Dispatchers.IO) {
+                    SenderScanner.scan(database.dao().getAllFiles()) { workCancelled.get() }
+                }
+                stateStore.saveSenderScan(scan)
+                pushWork(false, 100, "done", "")
+                pushState()
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("import_failed"))
+            } finally {
+                workActive = false
+            }
+        }
+    }
+
+    override fun onSetSenderFilter(enabled: Boolean, sendersJson: String, excludedIdsJson: String) {
+        val senders = LinkedHashSet<String>()
+        runCatching {
+            val arr = JSONArray(sendersJson)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) senders += s
+            }
+        }
+        val excludedIds = HashSet<Long>()
+        runCatching {
+            val arr = JSONArray(excludedIdsJson)
+            for (i in 0 until arr.length()) {
+                excludedIds += arr.optLong(i)
+            }
+        }
+        stateStore.setSenderFilter(enabled, senders, excludedIds)
+        pushState()
+    }
+
+    override fun onClearSkippedFiles() {
+        stateStore.clearSkippedFiles()
+        pushState()
+    }
+
     private fun handleEngineZip(uri: Uri) {
         if (workActive) return
         workCancelled.set(false)
@@ -807,7 +893,15 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                         onProgress = { pct, detail -> pushWork(true, pct, "importing_chats", detail) }
                     )
                 }
-                stateStore.saveImportReport(summary.skippedFiles)
+                stateStore.saveSkippedFiles(summary.skippedFiles)
+                if (summary.addedFiles.isNotEmpty() && !workCancelled.get()) {
+                    pushWork(true, 92, "scanning_senders", "")
+                    val allFiles = withContext(Dispatchers.IO) { database.dao().getAllFiles() }
+                    val scan = withContext(Dispatchers.IO) {
+                        SenderScanner.scan(allFiles) { workCancelled.get() }
+                    }
+                    stateStore.saveSenderScan(scan)
+                }
                 refreshDatabaseSummary()
                 if (workCancelled.get()) {
                     pushWork(false, 0, "cancelled", "")
@@ -997,6 +1091,10 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "export_ok_no_dict" -> if (ar) "تم التصدير (ملفات TSV فقط — لم يُعثر على Dictionary.kt)." else "Exported TSVs only (Dictionary.kt was not found in the project)."
             "unsupported_dictionary" -> if (ar) "إصدار Dictionary.kt غير مطابق — لم يتم التصدير لتجنب تعديل ناقص." else "Unsupported Dictionary.kt version — export cancelled to avoid a partial patch."
             "export_failed" -> if (ar) "تعذر تصدير ملف ZIP." else "Could not export the ZIP bundle."
+            "backup_export_no_chats" -> if (ar) "استورد محادثات أولًا قبل تصدير glass-keyboard-backup.txt." else "Import chats first before exporting glass-keyboard-backup.txt."
+            "backup_export_pick_sender" -> if (ar) "اختر اسمك من فلتر المرسلين أولًا لضمان تصدير رسائلك فقط." else "Select your name(s) in the sender filter first so only your messages are exported."
+            "backup_export_ok" -> if (ar) "تم تصدير glass-keyboard-backup.txt بنجاح." else "Exported glass-keyboard-backup.txt successfully."
+            "backup_export_failed" -> if (ar) "تعذر تصدير glass-keyboard-backup.txt." else "Could not export glass-keyboard-backup.txt."
             "quality_blocked" -> if (ar) "فشل فحص الجودة. أصلح المشاكل أو اختر «تصدير على أي حال»." else "Quality check failed. Fix the issues or choose Export anyway."
             "quality_blocked_not_run" -> if (ar) "فحص الجودة لم يُشغّل بعد. نفّذ تدريبًا فعليًا أولًا أو اختر «تصدير على أي حال»." else "Quality check has not run. Run a real training first or choose Export anyway."
             "export_ok_override" -> if (ar) "تم التصدير مع تجاهل فشل فحص الجودة (تصدير على أي حال)." else "Exported using Export anyway (Quality check was not fully passing)."
@@ -1034,6 +1132,45 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 pushError(localizeError("unsupported_dictionary"))
             } catch (_: Throwable) {
                 pushError(localizeError("export_failed"))
+            }
+        }
+    }
+
+    private fun handleExportGlassBackup(uri: Uri) {
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        workActive = true
+        workCancelled.set(false)
+        pushWork(true, 15, "exporting_backup", GlassBackupExporter.FILE_NAME)
+        lifecycleScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val files = database.dao().getAllFiles()
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        GlassBackupExporter.export(
+                            output = out,
+                            files = files,
+                            mySenders = stateStore.getMySendersOrNull(),
+                            excludedFileIds = stateStore.getExcludedFileIds(),
+                            keepDiacritics = stateStore.getOption("keepDiacritics", true),
+                            cleanText = stateStore.getOption("cleanText", true),
+                            removeEmpty = stateStore.getOption("removeEmpty", true),
+                            isCancelled = { workCancelled.get() }
+                        )
+                    } ?: error("open_out_failed")
+                }
+                pushWork(false, 100, "done", "")
+                pushError(
+                    "${localizeError("backup_export_ok")} " +
+                        "(msgs=${summary.messagesUsed}, AR=${summary.arWords}, EN=${summary.enWords})"
+                )
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("backup_export_failed"))
+            } finally {
+                workActive = false
             }
         }
     }
