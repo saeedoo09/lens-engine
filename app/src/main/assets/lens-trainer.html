@@ -1,23 +1,36 @@
 <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Lens Engine Trainer</title>
 <style>
-:root{--bg:#f5f4fb;--card:#fff;--tx:#1a1830;--mu:#66637d;--ln:#e4e2f0;--a:#5b45d6;--b:#8b3fc9;--on:#fff;--warn:#b45309;color-scheme:light;box-sizing:border-box}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;--warn:#fbbf24;color-scheme:dark}}
-:root[data-theme=dark]{--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;--warn:#fbbf24;color-scheme:dark}
+:root{--bg:#f5f4fb;--card:#fff;--tx:#1a1830;--mu:#66637d;--ln:#e4e2f0;--a:#5b45d6;--b:#8b3fc9;--on:#fff;--warn:#b45309;--bad:#dc2626;--sh:0 1px 2px #1a18300a,0 8px 24px #1a18300d;color-scheme:light;box-sizing:border-box}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;--warn:#fbbf24;--bad:#f87171;--sh:none;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;--warn:#fbbf24;--bad:#f87171;--sh:none;color-scheme:dark}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;width:100%;max-width:100vw;overflow-x:hidden;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,sans-serif}
 main{width:100%;max-width:520px;margin:auto;padding:12px 14px 104px;overflow-x:hidden}
 header{display:flex;gap:8px;align-items:center}
 h1{font-size:21px;margin:8px 0;flex:1;min-width:0;overflow-wrap:anywhere}
-.c{background:var(--card);border:1px solid var(--ln);border-radius:20px;padding:14px;margin:10px 0;max-width:100%;overflow:hidden}
+.c{background:var(--card);border:1px solid var(--ln);border-radius:20px;padding:14px;margin:10px 0;max-width:100%;overflow:hidden;box-shadow:var(--sh)}
 .g{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g .c{margin:0}
 .n{font-size:24px;font-weight:700;overflow-wrap:anywhere}
 small,.mu{color:var(--mu)}
 .r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--ln);flex-wrap:wrap;min-width:0}
 .r:last-child{border:0}
 .r>*{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
-button{font:inherit;color:inherit;background:none;border:1px solid var(--ln);border-radius:14px;padding:9px 14px;flex-shrink:0}
-.p{background:linear-gradient(135deg,var(--a),var(--b));color:var(--on);border:0;width:100%;font-weight:700;margin-top:8px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--ln);border-radius:14px;padding:9px 14px;flex-shrink:0;min-height:44px;cursor:pointer;transition:transform .1s ease,background-color .15s ease,border-color .15s ease,opacity .15s ease;-webkit-tap-highlight-color:transparent}
+button:active{transform:scale(.97)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+button[hidden],#bk[hidden]{display:none}
+button:disabled{opacity:.55;cursor:default;transform:none}
+#bk{padding:9px 11px;display:inline-flex;align-items:center;justify-content:center}
+html[dir=rtl] #bk svg{transform:scaleX(-1)}
+.p{background:linear-gradient(135deg,var(--a),var(--b));color:var(--on);border:0;width:100%;font-weight:700;margin-top:8px;box-shadow:0 6px 16px color-mix(in srgb,var(--a) 28%,transparent)}
+.p.danger{background:var(--bad);box-shadow:none}
+.bd{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,var(--ln))}
+.act{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:start;background:var(--bg);padding:12px 14px;margin-top:8px;font-weight:600;min-height:48px}
+.act:after{content:"\203a";color:var(--mu);font-size:20px;line-height:1;flex:none}
+html[dir=rtl] .act:after{content:"\2039"}
+.act.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,var(--ln))}
+label.mu{display:block;margin-top:8px}
 .bar{height:8px;background:var(--ln);border-radius:8px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--a),var(--b));transition:width .2s}
 nav{position:fixed;bottom:0;inset-inline:0;max-width:500px;margin:auto;padding:0 10px 10px;z-index:20}
 nav div{display:flex;gap:4px;padding:6px;border-radius:26px;border:1px solid var(--ln);border-top-color:#fff6;background:color-mix(in srgb,var(--card) 72%,transparent);backdrop-filter:blur(14px);box-shadow:0 8px 24px #0003}
@@ -29,14 +42,22 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .sw:checked{background:linear-gradient(90deg,var(--a),var(--b))}.sw:checked:after{left:22px}
 .warn{color:var(--warn);border-color:var(--a)}
 dialog{background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:22px;width:min(320px,92vw);max-width:92vw;padding:18px;overflow-wrap:anywhere;word-break:break-word}
+dialog::backdrop{background:#0009;backdrop-filter:blur(3px)}
+dialog[open]{animation:pop .16s ease-out}
+@keyframes pop{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+#toast{position:fixed;inset-inline:0;bottom:calc(88px + env(safe-area-inset-bottom,0px));display:flex;justify-content:center;padding:0 16px;z-index:30;pointer-events:none;opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s}
+#toast.on{opacity:1;transform:none}
+#toast span{background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:14px;box-shadow:0 8px 24px #0004;font-size:14px;line-height:1.45;max-width:min(460px,92vw);text-align:center;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after,nav *,dialog[open]{transition:none!important;animation:none!important}}
 .ic{border-radius:26%;background:linear-gradient(135deg,#5b45d6,#8b3fc9);color:#fff;display:grid;place-items:center}.ic svg{width:65%;height:65%}
 .meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .fn{min-width:0;flex:1;overflow-wrap:anywhere;word-break:break-word}
 input[type=text]{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--ln);border-radius:12px;padding:9px 12px;margin:4px 0}
 pre.diff{direction:ltr;text-align:left;background:var(--bg);border:1px solid var(--ln);border-radius:12px;padding:10px;font:12px/1.4 monospace;overflow-x:auto;max-height:55vh;white-space:pre}
 .chip{display:inline-block;padding:5px 10px;margin:3px;border-radius:12px;border:1px solid var(--ln);background:var(--bg);font-weight:600}
-</style></head><body><main><header><h1 id="h"></h1><button id="lg"></button><button id="th">◐</button></header><div id="wk"></div><div id="v"></div></main>
+</style></head><body><main><header><button id="bk" hidden aria-label="Back" onclick="window.Lens&&window.Lens.back()"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><h1 id="h"></h1><button id="lg" aria-label="Language"></button><button id="th" aria-label="Theme">◐</button></header><div id="wk" aria-live="polite"></div><div id="v"></div></main>
 <nav><div id="nv"></div></nav>
+<div id="toast" role="status" aria-live="polite"><span></span></div>
 <dialog id="d"><p id="q" style="margin-top:0"></p><form method="dialog" id="df" style="display:flex;gap:8px"><button value="y" class="p" style="margin:0;flex:1" id="y"></button><button value="n" style="flex:1" id="no"></button></form></dialog>
 <script>
 const A=window.Android,call=(f,...a)=>A&&A[f]?(A[f](...a),true):false;
@@ -54,10 +75,11 @@ const fmtB=b=>{b=Number(b||0);return b>=1048576?(b/1048576).toFixed(1)+' MB':b>=
 const fmtN=n=>Number(n||0).toLocaleString('en-US');
 const stat=(n,v,k)=>card(`<small>${n}</small><div class="n">${val(k,v)}</div>`);
 const btn=(n,f)=>`<button class="p" onclick="${f}">${n}</button>`;
+const act=(n,f,cls)=>`<button class="act${cls?' '+cls:''}" onclick="${f}">${n}</button>`;
 const sw=(on,f)=>`<input type="checkbox" class="sw" ${on?'checked':''} onchange="${f};tick()">`;
 const empty=x=>card(`<div class="mu">${x}</div>`);
 const setOpt=(k,v)=>{OPT[k]=!!v;if(k==='haptics')hap=!!v;call('setOption',k,!!v)};
-const askRetrain=()=>ask(t('سيتم مسح كل العدّادات السابقة وإعادة معالجة كل الملفات ثم التدريب من الصفر. متابعة؟','Previous counts will be cleared, all files reprocessed, then training runs from scratch. Continue?'),()=>call('retrainFromScratch'));
+const askRetrain=()=>ask(t('سيتم مسح كل العدّادات السابقة وإعادة معالجة كل الملفات ثم التدريب من الصفر. متابعة؟','Previous counts will be cleared, all files reprocessed, then training runs from scratch. Continue?'),()=>call('retrainFromScratch'),true);
 const askExportAnyway=()=>ask(t('هل أنت متأكد من التصدير رغم فشل أو عدم اكتمال فحص الجودة؟','Export anyway despite failing or incomplete Quality check?'),()=>call('exportEngineAnyway'));
 
 const stageLabel=st=>{
@@ -110,10 +132,10 @@ const skipReason=r=>{
 const impView=()=>{
   const list=D.importedFiles||[];
   const skipped=D.skippedFiles||[];
-  const summary=(list.length)?card(
+  const summary=(list.length)?(
     `<div class="g">${stat(t('الملفات','Files'),'0','fileCount')+stat(t('الرسائل','Messages'),'0','messages')+stat(t('الكلمات','Words'),'0','extracted')+stat(t('مكرر','Duplicates'),'0','duplicates')}</div>`
-    +row(t('الحجم الكلي','Total size'),`<b>${fmtB(D.totalImportBytes||0)} / 100 MB</b>`)
-    +((D.systemFilteredTotal||0)>0?row(t('رسائل النظام/الخدمة المحذوفة','System/service messages skipped'),`<b>${fmtN(D.systemFilteredTotal)}</b>`):'')
+    +card(row(t('الحجم الكلي','Total size'),`<b>${fmtB(D.totalImportBytes||0)} / 100 MB</b>`)
+    +((D.systemFilteredTotal||0)>0?row(t('رسائل النظام/الخدمة المحذوفة','System/service messages skipped'),`<b>${fmtN(D.systemFilteredTotal)}</b>`):''))
   ):'';
   const itemsCard=list.length?card(
     list.map(f=>{
@@ -122,7 +144,7 @@ const impView=()=>{
       return row(
         `${esc(f.name)}<br><small class="mu">${esc(f.format||'')} · ${fmtB(f.sizeBytes)} · ${esc(f.encoding)} · ${fmtN(f.messages)} ${t('رسالة','msg')} · ${fmtN(f.duplicates)} ${t('مكرر','dup')}${(f.systemSkipped||0)>0?` · ${fmtN(f.systemSkipped)} ${t('رسالة نظام محذوفة','system skipped')}`:''}</small>`
         +(zero?`<br><small class="warn">${t('تحذير: 0 رسالة مستخرجة','Warning: 0 messages extracted')}</small>`:''),
-        `<span class="meta"><small>${statusIcon}</small><button onclick="rmFile(${f.id})">${t('حذف','Remove')}</button></span>`
+        `<span class="meta"><small>${statusIcon}</small><button class="bd" onclick="rmFile(${f.id})">${t('حذف','Remove')}</button></span>`
       );
     }).join('')
     +btn(t('متابعة للمعالجة','Continue to processing'),"nav('proc')")
@@ -158,7 +180,7 @@ const qLabel=st=>st==='pass'?t('ناجح','PASS'):st==='fail'?t('فشل','FAIL')
 const qualityView=()=>{
   const q=D.qualityReport;
   if(!q)return empty(t('لم يتم تشغيل فحص الجودة بعد. نفّذ تدريبًا فعليًا (ليس Dry Run) لتشغيله تلقائيًا على ملفات الإخراج الحقيقية.','Quality check has not run yet. Run a real training (not Dry Run) to execute it automatically on the real output files.'))
-    +card(btn(t('تصدير على أي حال','Export anyway'),"askExportAnyway()")+btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
+    +card(btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()")+act(t('تصدير على أي حال','Export anyway'),"askExportAnyway()",'danger'));
   const items=q.items||[];
   const passCount=items.filter(x=>x.status==='pass').length;
   const failCount=Number(q.failedCount||0), notRunCount=Number(q.notRunCount||0);
@@ -188,22 +210,23 @@ const qualityView=()=>{
     ?btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")
     :btn(t('تصدير على أي حال','Export anyway'),"askExportAnyway()");
   html+=card(exportBtn
-    +btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
+    +act(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
   return html;
 };
-let tryLang='ar',tryP2='',tryP1='',tryPx='',tryData=null,evalData=null,diffData=null;
+let tryLang='ar',tryP2='',tryP1='',tryPx='',tryData=null,evalData=null,diffData=null,tryBusy=false,evalBusy=false;
 const tryView=()=>{
   const disclaimer=card(`<small class="mu">${t('تنبيه: هذه محاكاة لمنطق توقع الكلمة التالية في Lens وليست لوحة المفاتيح نفسها. إكمال البدايات تقريبي بدون تصحيح الأخطاء الإملائية.','Note: port of Lens next-word scoring, not the keyboard itself. Prefix suggestions are an approximation without edit-distance typo fixes.')}</small>`);
   const langRow=row(t('اللغة','Language'),`<span class="meta"><button class="${tryLang==='ar'?'p':''}" style="width:auto;margin:0" onclick="tryLang='ar';runTry()">AR</button><button class="${tryLang==='en'?'p':''}" style="width:auto;margin:0" onclick="tryLang='en';runTry()">EN</button></span>`);
-  const form=card(langRow
-    +`<small class="mu">${t('الكلمة قبل السابقة (اختياري)','Prev 2 word (optional)')}</small><input id="tp2" type="text" value="${esc(tryP2)}" oninput="tryP2=this.value" placeholder="${t('مثال: ان','e.g. see')}">`
-    +`<small class="mu">${t('الكلمة السابقة','Previous word')}</small><input id="tp1" type="text" value="${esc(tryP1)}" oninput="tryP1=this.value" placeholder="${t('مثال: شاء','e.g. you')}">`
-    +`<small class="mu">${t('بداية الكلمة الحالية (اختياري)','Current prefix (optional)')}</small><input id="tpx" type="text" value="${esc(tryPx)}" oninput="tryPx=this.value" placeholder="${t('اتركه فارغًا لتوقع الكلمة التالية','Leave empty for next-word prediction')}">`
-    +btn(t('عرض التوقعات (قبل / بعد)','Predict (Before / After)'),"runTry()"));
+  const inp=(id,val,set,ph)=>`<input id="${id}" type="text" value="${esc(val)}" oninput="${set}=this.value" placeholder="${ph}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">`;
+  const form=`<form class="c" onsubmit="event.preventDefault();runTry()">`+langRow
+    +`<label class="mu" for="tp2">${t('الكلمة قبل السابقة (اختياري)','Prev 2 word (optional)')}</label>`+inp('tp2',tryP2,'tryP2',t('مثال: ان','e.g. see'))
+    +`<label class="mu" for="tp1">${t('الكلمة السابقة','Previous word')}</label>`+inp('tp1',tryP1,'tryP1',t('مثال: شاء','e.g. you'))
+    +`<label class="mu" for="tpx">${t('بداية الكلمة الحالية (اختياري)','Current prefix (optional)')}</label>`+inp('tpx',tryPx,'tryPx',t('اتركه فارغًا لتوقع الكلمة التالية','Leave empty for next-word prediction'))
+    +`<button class="p" type="submit"${tryBusy?' disabled':''}>${tryBusy?t('جاري التوقع...','Predicting...'):t('عرض التوقعات (قبل / بعد)','Predict (Before / After)')}</button></form>`;
   const boxes=tryData?`<div class="g">${card(`<small class="mu">${t('قبل التدريب','Before')}</small><div style="margin-top:6px">${(tryData.before||[]).length?tryData.before.map(w=>`<span class="chip">${esc(w)}</span>`).join(''):`<small class="mu">—</small>`}</div>`)}${card(`<small class="mu">${t('بعد التدريب','After')}${tryData.hasTrained?'':` (${t('الأصل','base')})`}</small><div style="margin-top:6px">${(tryData.after||[]).length?tryData.after.map(w=>`<span class="chip">${esc(w)}</span>`).join(''):`<small class="mu">—</small>`}</div>`)}</div>`:'';
   const evCard=card(`<b>${t('تقييم عينة الاختبار (5% Holdout)','Holdout Evaluation (5%)')}</b>`
     +(evalData?(evalData.total?row(t('العينات المقيمة / الكلية','Sampled / Total'),`<b>${fmtN(evalData.total)} / ${fmtN(evalData.availableTotal||evalData.total)}</b>`)+row(t('دقة Top-1 (قبل / بعد)','Top-1 (Before / After)'),`<b>${esc(evalData.beforeTop1)}% → ${esc(evalData.afterTop1)}%</b>`)+row(t('دقة Top-3 (قبل / بعد)','Top-3 (Before / After)'),`<b>${esc(evalData.beforeTop3)}% → ${esc(evalData.afterTop3)}%</b>`):`<p class="mu">${t('لا توجد عينات Holdout بعد.','No holdout samples yet.')}</p>`):'')
-    +btn(t('تشغيل التقييم','Run evaluation'),"call('runEval')"));
+    +`<button class="p" onclick="runEval()"${evalBusy?' disabled':''}>${evalBusy?t('جاري التقييم...','Evaluating...'):t('تشغيل التقييم','Run evaluation')}</button>`);
   return disclaimer+form+boxes+evCard;
 };
 const diffView=()=>{
@@ -218,7 +241,10 @@ const runTry=()=>{
   tryP2=($('tp2')&&$('tp2').value||tryP2||'').trim();
   tryP1=($('tp1')&&$('tp1').value||tryP1||'').trim();
   tryPx=($('tpx')&&$('tpx').value||tryPx||'').trim();
-  call('tryPredict',tryLang,tryPx,tryP2,tryP1);
+  if(call('tryPredict',tryLang,tryPx,tryP2,tryP1)){tryBusy=true;draw()}
+};
+const runEval=()=>{
+  if(call('runEval')){evalBusy=true;draw()}
 };
 const trainImpactCard=()=>{
   const ts=D.lastTrainingSummary;
@@ -232,14 +258,14 @@ const S={
 home:['الرئيسية','Dashboard',()=>card(row(t('حالة المحرك','Engine status'),`<b>${D.engine?esc(D.engine):t('غير متصل','Not connected')}</b>`)+btn(t('اختيار ملف المحرك','Choose engine ZIP'),'pick()'))+`<div class="g">${stat(t('الكلمات','Words'),'—','words')+stat(t('الأزواج','Word Pairs'),'—','pairs')+stat(t('اللغات','Languages'),'—','langCount')+stat(t('آخر تدريب','Last training'),'—','lastTraining')}</div>`+card(go('exp',t('مستكشف المحرك','Engine Explorer'))+go('langs',t('إحصائيات اللغات','Language Statistics')))],
 imp:['استيراد المحادثات','Import',impView],
 proc:['معالجة البيانات','Data Processing',()=>card([['cleanText','تنظيف النصوص','Clean text'],['removeEmpty','إزالة الفارغ','Remove empty'],['removeDuplicates','إزالة المكرر','Remove duplicates'],['keepDiacritics','الحفاظ على التشكيل','Keep diacritics']].map(x=>row(t(x[1],x[2]),sw(OPT[x[0]],`setOpt('${x[0]}',this.checked)`))).join('')+((D.importedFiles&&D.importedFiles.length)?btn(t('إعادة المعالجة بالإعدادات دي','Reprocess with these settings'),"call('startProcessing')"):''))+`<div class="g">${stat(t('الرسائل','Messages'),'—','messages')+stat(t('الكلمات','Words'),'—','extracted')+stat(t('مكرر','Duplicates'),'—','duplicates')+stat(t('أزواج','Pairs'),'—','extractedPairs')}</div>`+btn(t('مراجعة التدريب','Review training'),"nav('train')")],
-train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btn(t('عرض تقرير فحص الجودة','View Quality check report'),"nav('quality')")+btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btn(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btn(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')")+btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"))],
+train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(act(t('عرض تقرير فحص الجودة','View Quality check report'),"nav('quality')")+act(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+act(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+act(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')")+act(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()",'danger'))],
 quality:['فحص الجودة','Quality check',qualityView],
 try:['تجربة المحرك','Try Engine',tryView],
 diff:['فرق تعديل Dictionary.kt','Dictionary.kt Diff',diffView],
 exp:['مستكشف المحرك','Engine Explorer',expView],
 langs:['إحصائيات اللغات','Languages',langsView],
 hist:['سجل التدريب','Training History',histView],
-set:['الإعدادات','Settings',()=>card(row(t('ملف المحرك','Engine file'),`<button onclick="pick()">${t('اختيار','Choose')}</button>`)+row(t('اهتزاز خفيف','Haptics'),sw(hap,"setOpt('haptics',this.checked)"))+row(t('استعادة نسخة احتياطية','Restore backup'),`<button onclick="ask(t('متأكد من استعادة النسخة الاحتياطية؟','Restore the previous backup?'),()=>call('restoreBackup'))">${t('استعادة','Restore')}</button>`)+row(t('مسح البيانات المستوردة','Clear imported data'),`<button onclick="ask(t('متأكد من مسح كل المحادثات والعدّادات المستوردة؟','Clear all imported chats and counts?'),()=>call('clearImportedData'))">${t('مسح','Clear')}</button>`))+card(`<b>Lens Engine Trainer</b><p class="mu">${t('تحليل وتدريب محرك لوحة مفاتيح Lens','Analyse and train the Lens keyboard engine')}</p><div style="display:flex;gap:12px;align-items:end">${logo(72)+logo(48)+logo(28)}</div>`)],
+set:['الإعدادات','Settings',()=>card(row(t('ملف المحرك','Engine file'),`<button onclick="pick()">${t('اختيار','Choose')}</button>`)+row(t('اهتزاز خفيف','Haptics'),sw(hap,"setOpt('haptics',this.checked)"))+row(t('استعادة نسخة احتياطية','Restore backup'),`<button onclick="ask(t('متأكد من استعادة النسخة الاحتياطية؟','Restore the previous backup?'),()=>call('restoreBackup'))">${t('استعادة','Restore')}</button>`)+row(t('مسح البيانات المستوردة','Clear imported data'),`<button class="bd" onclick="ask(t('متأكد من مسح كل المحادثات والعدّادات المستوردة؟','Clear all imported chats and counts?'),()=>call('clearImportedData'),true)">${t('مسح','Clear')}</button>`))+card(`<b>Lens Engine Trainer</b><p class="mu">${t('تحليل وتدريب محرك لوحة مفاتيح Lens','Analyse and train the Lens keyboard engine')}</p><div style="display:flex;gap:12px;align-items:end">${logo(72)+logo(48)+logo(28)}</div>`)],
 more:['المزيد','More',()=>card(['proc','quality','exp','langs','try','diff','hist','set'].map(k=>go(k,t(S[k][0],S[k][1]))).join(''))]
 };
 
@@ -251,10 +277,14 @@ function drawWork(){
 function draw(){
   R.lang=L?'en':'ar';R.dir=L?'ltr':'rtl';
   $('h').textContent=t(S[s][0],S[s][1]);
+  $('bk').hidden=TOP.includes(s);
+  $('bk').setAttribute('aria-label',t('رجوع','Back'));
   $('lg').textContent=L?'ع':'EN';
+  $('lg').setAttribute('aria-label',t('تغيير اللغة','Change language'));
+  $('th').setAttribute('aria-label',t('تغيير المظهر','Change theme'));
   drawWork();
   $('v').innerHTML=S[s][2]();
-  $('nv').innerHTML=TOP.map(k=>`<button class="${k==s||(k=='more'&&!TOP.includes(s))?'s':''}" onclick="nav('${k}')">${ico(I[k])}${t({home:'الرئيسية',imp:'استيراد',train:'تدريب',more:'المزيد'}[k],{home:'Home',imp:'Import',train:'Train',more:'More'}[k])}</button>`).join('');
+  $('nv').innerHTML=TOP.map(k=>{const on=k==s||(k=='more'&&!TOP.includes(s));return `<button class="${on?'s':''}" aria-current="${on?'page':'false'}" onclick="nav('${k}')">${ico(I[k])}${t({home:'الرئيسية',imp:'استيراد',train:'تدريب',more:'المزيد'}[k],{home:'Home',imp:'Import',train:'Train',more:'More'}[k])}</button>`}).join('');
   call('setScreen',s,s!=='home');
 }
 
@@ -270,26 +300,27 @@ function handleBack(){
   if(!TOP.includes(s)){s=stack.length?stack.pop():'more'}else{s='home';stack=[]}
   tick();draw();scrollTo(0,0);
 }
-function ask(msg,onYes){
+function ask(msg,onYes,danger){
   $('q').textContent=msg;
   $('y').textContent=t('تأكيد','Confirm');
+  $('y').classList.toggle('danger',!!danger);
   $('no').style.display='';
   $('no').textContent=t('إلغاء','Cancel');
   $('d').returnValue='';
   $('d').onclose=()=>$('d').returnValue==='y'&&onYes();
   $('d').showModal();
 }
+let toastTimer=0;
 function alertMsg(msg){
-  $('q').textContent=msg;
-  $('y').textContent=t('حسنًا','OK');
-  $('no').style.display='none';
-  $('d').returnValue='';
-  $('d').onclose=null;
-  $('d').showModal();
+  const el=$('toast');
+  el.firstElementChild.textContent=msg;
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>el.classList.remove('on'),Math.min(5200,2200+String(msg).length*35));
 }
 function pick(){call('pickEngine')}
 function pickMiss(idx){const item=D.engineFiles&&D.engineFiles[idx];if(item)call('pickMissingFile',item.name)}
-function rmFile(id){ask(t('حذف هذا الملف وإعادة حساب العدّادات؟','Remove this file and recount?'),()=>call('removeChatFile',id))}
+function rmFile(id){ask(t('حذف هذا الملف وإعادة حساب العدّادات؟','Remove this file and recount?'),()=>call('removeChatFile',id),true)}
 
 window.Lens={
   state(o){
@@ -311,8 +342,8 @@ window.Lens={
   progress(p){pct=p;draw()},
   done(o){running=false;pct=100;if(o&&o.hasQuality&&s!=='quality'){stack.push(s);s='quality'}draw()},
   error(m){running=false;alertMsg(m);draw()},
-  tryResult(o){tryData=o;draw()},
-  evalResult(o){evalData=o;draw()},
+  tryResult(o){tryData=o;tryBusy=false;draw()},
+  evalResult(o){evalData=o;evalBusy=false;draw()},
   diffResult(o){diffData=o;draw()},
   nav(k){nav(k)},
   back:handleBack
