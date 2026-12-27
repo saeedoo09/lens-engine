@@ -90,7 +90,7 @@ class ReviewFixesTest {
         ).allowMainThreadQueries().build()
         try {
             val chatFile = File(tmp.root, "flaky.crash")
-            chatFile.writeText((1..50).joinToString("\n") { "alpha beta gamma delta line" })
+            chatFile.writeText((1..50).joinToString("\n") { "alpha beta gamma delta line $it" })
 
             var shouldFail = true
             val flakyParser = object : ChatParser {

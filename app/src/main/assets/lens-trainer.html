@@ -1,40 +1,49 @@
 <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Lens Engine Trainer</title>
 <style>
-:root{--bg:#f5f4fb;--card:#fff;--tx:#1a1830;--mu:#66637d;--ln:#e4e2f0;--a:#5b45d6;--b:#8b3fc9;--on:#fff;--warn:#b45309;color-scheme:light;box-sizing:border-box}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;--warn:#fbbf24;color-scheme:dark}}
-:root[data-theme=dark]{--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;--warn:#fbbf24;color-scheme:dark}
+:root{--bg:#f5f4fb;--card:#fff;--tx:#1a1830;--mu:#66637d;--ln:#e4e2f0;--a:#5b45d6;--b:#8b3fc9;--on:#fff;color-scheme:light;box-sizing:border-box}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0d0d0d;--card:#161616;--tx:#ededed;--mu:#a3a3a3;--ln:#2a2a2a;--a:#a594ff;--b:#cf8cff;--on:#0d0d0d;color-scheme:dark}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;width:100%;max-width:100vw;overflow-x:hidden;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,sans-serif}
-main{width:100%;max-width:520px;margin:auto;padding:12px 14px 104px;overflow-x:hidden}
+main{width:100%;max-width:520px;margin:auto;padding:12px 14px 136px;overflow-x:hidden}
 header{display:flex;gap:8px;align-items:center}
 h1{font-size:21px;margin:8px 0;flex:1;min-width:0;overflow-wrap:anywhere}
 .c{background:var(--card);border:1px solid var(--ln);border-radius:20px;padding:14px;margin:10px 0;max-width:100%;overflow:hidden}
-.g{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g .c{margin:0}
-.n{font-size:24px;font-weight:700;overflow-wrap:anywhere}
-small,.mu{color:var(--mu)}
-.r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--ln);flex-wrap:wrap;min-width:0}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g .c{margin:0;min-width:0}
+.n{font-size:24px;font-weight:700;overflow-wrap:anywhere;word-break:break-word}
+small,.mu{color:var(--mu);overflow-wrap:anywhere;word-break:break-word}
+.r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--ln);flex-wrap:wrap;min-width:0;max-width:100%}
 .r:last-child{border:0}
 .r>*{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
-button{font:inherit;color:inherit;background:none;border:1px solid var(--ln);border-radius:14px;padding:9px 14px;flex-shrink:0}
+.r b{overflow-wrap:anywhere;word-break:break-word;text-align:end}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--ln);border-radius:14px;padding:9px 14px;min-height:44px;flex-shrink:0;max-width:100%;white-space:normal;word-break:break-word}
 .p{background:linear-gradient(135deg,var(--a),var(--b));color:var(--on);border:0;width:100%;font-weight:700;margin-top:8px}
+.sec{background:none;color:var(--tx);border:1px solid var(--ln);width:100%;font-weight:600;margin-top:8px}
 .bar{height:8px;background:var(--ln);border-radius:8px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--a),var(--b));transition:width .2s}
 nav{position:fixed;bottom:0;inset-inline:0;max-width:500px;margin:auto;padding:0 10px 10px;z-index:20}
 nav div{display:flex;gap:4px;padding:6px;border-radius:26px;border:1px solid var(--ln);border-top-color:#fff6;background:color-mix(in srgb,var(--card) 72%,transparent);backdrop-filter:blur(14px);box-shadow:0 8px 24px #0003}
-nav button{flex:1;border:0;border-radius:20px;padding:6px 2px;font-size:12px}
+nav button{flex:1;border:0;border-radius:20px;padding:6px 2px;font-size:12px;min-height:48px}
 nav button.s{background:linear-gradient(135deg,var(--a),var(--b));color:var(--on)}
 svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:block;margin:auto;flex:none}
 .sw{appearance:none;width:50px;height:30px;border-radius:30px;background:var(--ln);position:relative;flex:none;margin:0}
 .sw:after{content:"";position:absolute;top:2px;left:2px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 5px #0005;transition:.2s}
 .sw:checked{background:linear-gradient(90deg,var(--a),var(--b))}.sw:checked:after{left:22px}
-.warn{color:var(--warn);border-color:var(--a)}
+.warn{color:#b45309;font-weight:600}
+:root[data-theme=dark] .warn{color:#fbbf24}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .warn{color:#fbbf24}}
+.warn-box{border:1px solid #d97706;background:color-mix(in srgb,#d97706 10%,var(--card));border-radius:12px;padding:8px 10px;margin-top:6px;font-size:13px;overflow-wrap:anywhere;word-break:break-word}
 dialog{background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:22px;width:min(320px,92vw);max-width:92vw;padding:18px;overflow-wrap:anywhere;word-break:break-word}
 .ic{border-radius:26%;background:linear-gradient(135deg,#5b45d6,#8b3fc9);color:#fff;display:grid;place-items:center}.ic svg{width:65%;height:65%}
-.meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.fn{min-width:0;flex:1;overflow-wrap:anywhere;word-break:break-word}
+.meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;max-width:100%}
+.fn{min-width:0;flex:1 1 160px;overflow-wrap:anywhere;word-break:break-word}
+.sender-list{max-height:240px;overflow-y:auto;margin-top:6px;border-top:1px solid var(--ln)}
+.sender-row{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--ln);min-height:44px;cursor:pointer}
+.sender-row input[type=checkbox]{width:20px;height:20px;flex:none;accent-color:var(--a)}
 input[type=text]{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--ln);border-radius:12px;padding:9px 12px;margin:4px 0}
 pre.diff{direction:ltr;text-align:left;background:var(--bg);border:1px solid var(--ln);border-radius:12px;padding:10px;font:12px/1.4 monospace;overflow-x:auto;max-height:55vh;white-space:pre}
-.chip{display:inline-block;padding:5px 10px;margin:3px;border-radius:12px;border:1px solid var(--ln);background:var(--bg);font-weight:600}
+.chip{display:inline-block;padding:5px 10px;margin:3px;border-radius:12px;border:1px solid var(--ln);background:var(--bg);font-weight:600;max-width:100%;overflow-wrap:anywhere}
+.badge{display:inline-block;padding:2px 8px;border-radius:10px;border:1px solid var(--ln);background:var(--bg);font-size:12px;color:var(--mu)}
 </style></head><body><main><header><h1 id="h"></h1><button id="lg"></button><button id="th">◐</button></header><div id="wk"></div><div id="v"></div></main>
 <nav><div id="nv"></div></nav>
 <dialog id="d"><p id="q" style="margin-top:0"></p><form method="dialog" id="df" style="display:flex;gap:8px"><button value="y" class="p" style="margin:0;flex:1" id="y"></button><button value="n" style="flex:1" id="no"></button></form></dialog>
@@ -54,11 +63,46 @@ const fmtB=b=>{b=Number(b||0);return b>=1048576?(b/1048576).toFixed(1)+' MB':b>=
 const fmtN=n=>Number(n||0).toLocaleString('en-US');
 const stat=(n,v,k)=>card(`<small>${n}</small><div class="n">${val(k,v)}</div>`);
 const btn=(n,f)=>`<button class="p" onclick="${f}">${n}</button>`;
+const btnSec=(n,f)=>`<button class="sec" onclick="${f}">${n}</button>`;
 const sw=(on,f)=>`<input type="checkbox" class="sw" ${on?'checked':''} onchange="${f};tick()">`;
 const empty=x=>card(`<div class="mu">${x}</div>`);
 const setOpt=(k,v)=>{OPT[k]=!!v;if(k==='haptics')hap=!!v;call('setOption',k,!!v)};
-const askRetrain=()=>ask(t('سيتم مسح كل العدّادات السابقة وإعادة معالجة كل الملفات ثم التدريب من الصفر. متابعة؟','Previous counts will be cleared, all files reprocessed, then training runs from scratch. Continue?'),()=>call('retrainFromScratch'));
-const askExportAnyway=()=>ask(t('هل أنت متأكد من التصدير رغم فشل أو عدم اكتمال فحص الجودة؟','Export anyway despite failing or incomplete Quality check?'),()=>call('exportEngineAnyway'));
+
+const formatLabel=id=>{
+  const m={
+    whatsapp_txt:['واتساب TXT','WhatsApp TXT'],
+    telegram_json:['تيليجرام JSON','Telegram JSON'],
+    instagram_json:['إنستجرام / ماسنجر JSON','Instagram / Messenger JSON'],
+    chatgpt_json:['ChatGPT JSON','ChatGPT JSON'],
+    claude_json:['Claude JSON','Claude JSON'],
+    generic_json:['JSON عام','Generic JSON'],
+    unknown_json:['JSON غير معروف','Unknown JSON'],
+    plain_txt:['نص عادي TXT','Plain TXT']
+  };
+  return m[id]?t(m[id][0],m[id][1]):esc(id||t('غير معروف','Unknown'));
+};
+const skipReasonLabel=code=>{
+  const m={
+    unsupported_extension:['صيغة غير مدعومة (المسموح: TXT / JSON / ZIP)','Unsupported format (TXT / JSON / ZIP only)'],
+    invalid_zip:['ملف ZIP تالف أو غير صالح','Invalid ZIP archive'],
+    empty_file:['ملف فارغ','Empty file'],
+    unreadable:['تعذرت قراءة الملف','Could not read file'],
+    unsupported_inside_zip:['صيغة غير مدعومة داخل ZIP','Unsupported file inside ZIP']
+  };
+  return m[code]?t(m[code][0],m[code][1]):t('تم تخطيه','Skipped');
+};
+const fileWarnText=(code,status,msgs)=>{
+  if(code==='unknown_json')return t('تحذير: بنية JSON غير معروفة — لم يتم تخمينها.','Warning: Unknown JSON layout — not guessed.');
+  if(code==='excluded')return t('مستبعد حسب فلتر المرسلين.','Excluded by sender filter.');
+  if(code==='missing_file')return t('الملف غير موجود على الجهاز.','File is missing on device.');
+  if(code==='parse_error')return t('حدث خطأ أثناء قراءة هذا الملف.','Error reading this file.');
+  if(code==='zero_messages'||(status==='done'&&Number(msgs||0)===0))return t('تحذير: تم استخراج 0 رسالة من هذا الملف.','Warning: 0 messages extracted from this file.');
+  return '';
+};
+const histResultLabel=code=>{
+  const m={dry_ok:['تجربة ناجحة','Dry run OK'],saved:['تم الحفظ','Saved']};
+  return m[code]?t(m[code][0],m[code][1]):esc(code||'');
+};
 
 const stageLabel=st=>{
   const m={
@@ -66,9 +110,10 @@ const stageLabel=st=>{
     inspecting:['جاري فحص الملفات...','Inspecting engine files...'],
     building_lex:['جاري بناء القاموس...','Building lexicon...'],
     importing_chats:['جاري استيراد المحادثات...','Importing chats...'],
+    scanning_senders:['جاري فحص أسماء المرسلين...','Scanning senders...'],
     processing_chats:['جاري معالجة المحادثات...','Processing chats...'],
     training:['جاري تنفيذ التدريب...','Running training...'],
-    quality_check:['جاري تشغيل فحص الجودة...','Running Quality check...']
+    exporting_backup:['جاري تصدير glass-keyboard-backup.txt...','Exporting glass-keyboard-backup.txt...']
   };
   return m[st]?t(m[st][0],m[st][1]):t('جاري العمل...','Working...');
 };
@@ -95,43 +140,76 @@ const expView=()=>{
   return ed+lexSummary+card(D.engineFiles.map((f,idx)=>row(esc(f.name),`<span class="meta"><small class="mu">${statusText(f)}</small>${(!f.found&&A)?`<button onclick="pickMiss(${idx})">${t('إضافة','Add')}</button>`:''}</span>`)).join(''));
 };
 
-const skipReason=r=>{
-  const m={
-    unsupported_extension:['امتداد غير مدعوم','Unsupported extension'],
-    open_failed:['تعذر فتح الملف','Could not open file'],
-    invalid_zip:['ملف ZIP غير صالح','Invalid ZIP file'],
-    unsupported_zip_entry:['ملف داخل ZIP غير مدعوم','Unsupported file inside ZIP'],
-    empty_file:['ملف فارغ','Empty file'],
-    unsupported_json_layout:['تنسيق JSON غير معروف','Unrecognized JSON layout']
-  };
-  return m[r]?t(m[r][0],m[r][1]):r;
+const saveSenderFilterState=(enabled,allowed,excluded)=>{
+  D.senderFilterEnabled=enabled;
+  D.onlyMyMessages=enabled;
+  D.allowedSenders=[...allowed];
+  D.excludedFileIds=[...excluded];
+  call('setSenderFilter',!!enabled,JSON.stringify(D.allowedSenders),JSON.stringify(D.excludedFileIds));
+};
+const toggleSender=idx=>{
+  const senders=D.detectedSenders||[];
+  const item=senders[idx];
+  if(!item)return;
+  const set=new Set(D.allowedSenders||[]);
+  if(set.has(item.name))set.delete(item.name);else set.add(item.name);
+  saveSenderFilterState(!!D.senderFilterEnabled,set,new Set(D.excludedFileIds||[]));
+  draw();
+};
+const toggleExcludeFile=id=>{
+  const set=new Set(D.excludedFileIds||[]);
+  if(set.has(id))set.delete(id);else set.add(id);
+  saveSenderFilterState(!!D.senderFilterEnabled,new Set(D.allowedSenders||[]),set);
+  draw();
+};
+
+const senderFilterCard=()=>{
+  const list=D.importedFiles||[];
+  if(!list.length)return '';
+  const senders=D.detectedSenders||[];
+  const noSenders=D.filesWithoutSenders||[];
+  const filterOn=!!(D.onlyMyMessages!==undefined?D.onlyMyMessages:D.senderFilterEnabled);
+  const allowed=new Set(D.allowedSenders||[]);
+  const excluded=new Set(D.excludedFileIds||[]);
+  let html=`<b>${t('فلتر المرسلين (استبعاد الإعلانات والبوتات)','Sender filter (remove group ads & bots)')}</b>`;
+  html+=row(t('رسائلي فقط','Only my messages'),sw(filterOn,`saveSenderFilterState(this.checked,new Set(D.allowedSenders||[]),new Set(D.excludedFileIds||[]));draw()`));
+  html+=`<small class="mu">${t('عند التفعيل: تُدرَّب رسائلك المحددة فقط. عند الإيقاف: تُحذف الرسائل المكررة أكثر من 3 مرات فقط للرسائل الطويلة (> 5 كلمات) أو للمرسلين الآخرين — ردودك القصيرة تحتفظ بتكرارها الحقيقي (مع إيقاف خيار إزالة المكرر).','When ON: only your selected sender(s) are trained. When OFF: the >3 repeat cap applies only to long messages (>5 words) or other senders — your short replies keep their real frequency (turn off Remove duplicates to preserve exact counts).')}</small>`;
+  if(senders.length){
+    html+=`<div class="sender-list">`+senders.map((sd,idx)=>`<label class="sender-row"><input type="checkbox" ${allowed.has(sd.name)?'checked':''} onchange="toggleSender(${idx})"><span class="fn">${esc(sd.name)}</span><small class="badge">${fmtN(sd.count)}</small></label>`).join('')+`</div>`;
+    if(filterOn&&allowed.size===0)html+=`<div class="warn-box">${t('تنبيه: اختر اسمك أولًا حتى يتم تدريب رسائلك فقط.','Warning: Select your name(s) first so only your messages are trained.')}</div>`;
+  }else{
+    html+=`<p class="mu" style="margin:6px 0">${t('لم يتم العثور على أسماء مرسلين بعد. اضغط فحص المرسلين أو استورد محادثة فيها أسماء.','No sender names scanned yet. Tap Scan senders or import chats containing sender names.')}</p>`;
+  }
+  if(noSenders.length){
+    html+=`<div style="margin-top:8px"><small class="mu"><b>${t('ملفات بدون أسماء مرسلين','Files without sender names')}</b></small>`
+      +noSenders.map(nf=>row(`${esc(nf.name)}<br><small class="mu">${formatLabel(nf.format)} · ${fmtN(nf.messages)} ${t('رسالة','msg')}</small>`,`<label style="display:flex;align-items:center;gap:6px;min-height:44px"><input type="checkbox" ${excluded.has(nf.id)?'checked':''} onchange="toggleExcludeFile(${nf.id})"><small>${t('استبعاد','Exclude')}</small></label>`)).join('')
+      +`</div>`;
+  }
+  html+=btnSec(t('فحص المرسلين','Scan senders'),"call('scanSenders')");
+  html+=btnSec(t('تطبيق الفلتر وإعادة المعالجة','Apply filter & reprocess'),"ask(t('إعادة معالجة كل الملفات من البداية بالفلتر الحالي؟','Reprocess all files from scratch with the current filter?'),()=>call('startProcessing'))");
+  return card(html);
 };
 
 const impView=()=>{
   const list=D.importedFiles||[];
   const skipped=D.skippedFiles||[];
   const summary=(list.length)?card(
-    `<div class="g">${stat(t('الملفات','Files'),'0','fileCount')+stat(t('الرسائل','Messages'),'0','messages')+stat(t('الكلمات','Words'),'0','extracted')+stat(t('مكرر','Duplicates'),'0','duplicates')}</div>`
+    `<div class="g">${stat(t('الملفات','Files'),'0','fileCount')+stat(t('الرسائل','Messages'),'0','messages')+stat(t('الكلمات','Words'),'0','extracted')+stat(t('مكرر / محذوف','Dup / dropped'),'0','duplicates')}</div>`
     +row(t('الحجم الكلي','Total size'),`<b>${fmtB(D.totalImportBytes||0)} / 100 MB</b>`)
-    +((D.systemFilteredTotal||0)>0?row(t('رسائل النظام/الخدمة المحذوفة','System/service messages skipped'),`<b>${fmtN(D.systemFilteredTotal)}</b>`):'')
+  ):'';
+  const skippedCard=skipped.length?card(
+    `<div class="r" style="padding-top:0"><b>${t('ملفات تم تخطيها','Skipped files')} (${skipped.length})</b><button onclick="call('clearSkippedFiles')">${t('إخفاء','Dismiss')}</button></div>`
+    +skipped.map(sk=>row(`${esc(sk.name)}<br><small class="warn">${skipReasonLabel(sk.reasonCode)}</small>`,'')).join('')
   ):'';
   const itemsCard=list.length?card(
     list.map(f=>{
-      const zero=(f.status==='done'&&Number(f.messages||0)===0)||f.errorCode==='zero_messages';
-      const statusIcon=f.status==='error'||zero?'!':f.status==='done'?'✓':f.status==='processing'?'…':t('منتظر','Pending');
-      return row(
-        `${esc(f.name)}<br><small class="mu">${esc(f.format||'')} · ${fmtB(f.sizeBytes)} · ${esc(f.encoding)} · ${fmtN(f.messages)} ${t('رسالة','msg')} · ${fmtN(f.duplicates)} ${t('مكرر','dup')}${(f.systemSkipped||0)>0?` · ${fmtN(f.systemSkipped)} ${t('رسالة نظام محذوفة','system skipped')}`:''}</small>`
-        +(zero?`<br><small class="warn">${t('تحذير: 0 رسالة مستخرجة','Warning: 0 messages extracted')}</small>`:''),
-        `<span class="meta"><small>${statusIcon}</small><button onclick="rmFile(${f.id})">${t('حذف','Remove')}</button></span>`
-      );
+      const warn=fileWarnText(f.errorCode,f.status,f.messages);
+      const stIcon=f.status==='error'||f.errorCode==='unknown_json'||(f.status==='done'&&Number(f.messages||0)===0&&f.errorCode!=='excluded')?'!':f.status==='done'?'✓':f.status==='processing'?'…':t('منتظر','Pending');
+      return `<div class="r"><div class="fn">${esc(f.name)}<br><span class="badge">${formatLabel(f.format)}</span> <small class="mu">${fmtB(f.sizeBytes)} · ${esc(f.encoding)}</small><br><small class="mu">${fmtN(f.messages)} ${t('رسالة مستخرجة','messages extracted')} · ${fmtN(f.duplicates)} ${t('مكرر','dup')}</small>${warn?`<div class="warn-box">${warn}</div>`:''}</div><span class="meta"><small>${stIcon}</small><button onclick="rmFile(${f.id})">${t('حذف','Remove')}</button></span></div>`;
     }).join('')
-    +btn(t('متابعة للمعالجة','Continue to processing'),"nav('proc')")
+    +btnSec(t('متابعة للمعالجة','Continue to processing'),"nav('proc')")
   ):empty(t('لسه مفيش ملفات. المعاينة وعدد الرسائل والمكرر هيظهروا هنا.','No files yet. Preview, message count and duplicates appear here.'));
-  const skippedCard=skipped.length?card(
-    `<b class="warn">${t('ملفات تم تخطيها','Skipped files')}</b>`
-    +skipped.map(s=>row(esc(s.name||''),`<small class="mu">${esc(skipReason(s.reason||''))}</small>`)).join('')
-  ):'';
-  return card(`<b>ZIP · TXT · JSON</b><p class="mu">${t('لحد 200 ملف و100 ميجا بعد فك الضغط','Up to 200 files and 100 MB after extraction')}</p>${btn(t('اختيار الملفات','Choose files'),"call('pickChats')")}`)+summary+itemsCard+skippedCard;
+  return card(`<b>ZIP · TXT · JSON</b><p class="mu">${t('يدعم واتساب، تيليجرام الكامل، إنستجرام/ماسنجر، ChatGPT، Claude، وTXT. حتى 200 ملف و100 ميجا.','Supports WhatsApp, full Telegram, Instagram/Messenger, ChatGPT, Claude, and TXT. Up to 200 files and 100 MB.')}</p>${btn(t('اختيار الملفات','Choose files'),"call('pickChats')")}`)+skippedCard+summary+itemsCard+senderFilterCard();
 };
 
 const langsView=()=>{
@@ -139,7 +217,11 @@ const langsView=()=>{
   const cl=D.chatLangs||[];
   if(!el.length&&!cl.length)return empty(t('مفيش بيانات لسه.','No data yet.'));
   const codes=[...new Set([...el.map(x=>x.code),...cl.map(x=>x.code)])];
-  return codes.map(code=>{
+  const shareBar=(D.arPct!==undefined&&D.enPct!==undefined)?card(
+    `<p style="margin:0 0 4px">${t('العربية','Arabic')} · ${esc(D.arPct)}%</p><div class="bar"><i style="width:${Number(D.arPct||0)}%"></i></div>`
+    +`<p style="margin:10px 0 4px">${t('الإنجليزية','English')} · ${esc(D.enPct)}%</p><div class="bar"><i style="width:${Number(D.enPct||0)}%"></i></div>`
+  ):'';
+  return shareBar+codes.map(code=>{
     const e=el.find(x=>x.code===code);
     const c=cl.find(x=>x.code===code);
     return card(`<b>${esc(code.toUpperCase())}</b>`
@@ -151,46 +233,9 @@ const langsView=()=>{
 const histView=()=>{
   const h=D.history||[];
   if(!h.length)return empty(t('مفيش عمليات تدريب.','No training runs.'));
-  return card(h.map(x=>row(`${esc(x.date)}<br><small class="mu">${x.mode==='dry'?t('تجربة','Dry run'):t('تدريب','Training')} · +${fmtN(x.words)} / ${fmtN(x.bigrams)} / ${fmtN(x.trigrams)}</small>`,esc(x.resultCode||''))).join(''));
+  return card(h.map(x=>row(`${esc(x.date)}<br><small class="mu">${x.mode==='dry'?t('تجربة','Dry run'):t('تدريب','Training')} · +${fmtN(x.words)} / ${fmtN(x.bigrams)} / ${fmtN(x.trigrams)}</small>`,histResultLabel(x.resultCode))).join(''));
 };
 
-const qLabel=st=>st==='pass'?t('ناجح','PASS'):st==='fail'?t('فشل','FAIL'):t('لم يُشغّل','NOT RUN');
-const qualityView=()=>{
-  const q=D.qualityReport;
-  if(!q)return empty(t('لم يتم تشغيل فحص الجودة بعد. نفّذ تدريبًا فعليًا (ليس Dry Run) لتشغيله تلقائيًا على ملفات الإخراج الحقيقية.','Quality check has not run yet. Run a real training (not Dry Run) to execute it automatically on the real output files.'))
-    +card(btn(t('تصدير على أي حال','Export anyway'),"askExportAnyway()")+btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
-  const items=q.items||[];
-  const passCount=items.filter(x=>x.status==='pass').length;
-  const failCount=Number(q.failedCount||0), notRunCount=Number(q.notRunCount||0);
-  const allOk=!!q.allPassed&&items.length>0;
-  let html=card(`<div class="r" style="padding-top:0;border:0"><b>${t('نتيجة فحص الجودة','Quality check result')}</b><b class="${allOk?'':'warn'}">${allOk?t('ناجح','PASS'):t('غير مكتمل / فشل','FAILED / INCOMPLETE')}</b></div>`
-    +`<small class="mu">${esc(q.generatedAt||'')} · ${t('ناجح','Passed')}: ${fmtN(passCount)} · ${t('فشل','Failed')}: ${fmtN(failCount)} · ${t('لم يُشغّل','Not run')}: ${fmtN(notRunCount)}</small>`);
-  const langs=q.perLang||[];
-  if(langs.length){
-    html+=card(`<b>${t('الإضافات الفعلية الجديدة لكل لغة','Actual NEW additions per language')}</b>`
-      +langs.map(l=>row(`<b>${esc((l.lang||'').toUpperCase())}</b><br><small class="mu">${t('كلمات جديدة','NEW words')}: +${fmtN(l.newWords)} · ${t('أزواج جديدة','NEW bigrams')}: +${fmtN(l.newBigrams)} (${t('موجودة','existing')} ${fmtN(l.existingBigrams)}) · ${t('ثلاثيات جديدة','NEW trigrams')}: +${fmtN(l.newTrigrams)} (${t('موجودة','existing')} ${fmtN(l.existingTrigrams)})</small>`,`<small class="mu">${fmtN(l.bigramRangeMin)}..${fmtN(l.bigramRangeMax)} / ${fmtN(l.trigramRangeMin)}..${fmtN(l.trigramRangeMax)}</small>`)).join('')
-      +`<small class="mu">${t('النطاقات نسبة إلى توزيع البذرة لنفس اللغة والنوع','Ranges are seed-relative per language and n-gram type')}</small>`);
-  }
-  html+=items.map(it=>{
-    const st=it.status==='pass'?'pass':it.status==='fail'?'fail':'not_run';
-    const icon=st==='pass'?'✓':st==='fail'?'✕':'–';
-    const ex=(it.examples||[]).slice(0,10);
-    return card(`<div class="r" style="padding-top:0;border:0;align-items:flex-start"><b>${esc(it.id)}</b><span class="${st==='pass'?'':'warn'}"><b>${icon} ${qLabel(st)}</b>${Number(it.count||0)?` · ${fmtN(it.count)}`:''}</span></div>`
-      +`<small class="mu">${esc(it.summary||'')}</small>`
-      +(ex.length?`<pre class="diff" style="max-height:32vh">${esc(ex.join('\n'))}</pre>`:''));
-  }).join('');
-  const sf=q.systemFiltered||{};
-  const sfKeys=Object.keys(sf);
-  if(sfKeys.length){
-    html+=card(`<b>${t('الملفات التي حُذفت منها رسائل النظام','Files with filtered system/service messages')}</b>`+sfKeys.map(k=>row(esc(k),`<b>${fmtN(sf[k])}</b>`)).join(''));
-  }
-  const exportBtn=allOk
-    ?btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")
-    :btn(t('تصدير على أي حال','Export anyway'),"askExportAnyway()");
-  html+=card(exportBtn
-    +btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"));
-  return html;
-};
 let tryLang='ar',tryP2='',tryP1='',tryPx='',tryData=null,evalData=null,diffData=null;
 const tryView=()=>{
   const disclaimer=card(`<small class="mu">${t('تنبيه: هذه محاكاة لمنطق توقع الكلمة التالية في Lens وليست لوحة المفاتيح نفسها. إكمال البدايات تقريبي بدون تصحيح الأخطاء الإملائية.','Note: port of Lens next-word scoring, not the keyboard itself. Prefix suggestions are an approximation without edit-distance typo fixes.')}</small>`);
@@ -231,16 +276,15 @@ const trainImpactCard=()=>{
 const S={
 home:['الرئيسية','Dashboard',()=>card(row(t('حالة المحرك','Engine status'),`<b>${D.engine?esc(D.engine):t('غير متصل','Not connected')}</b>`)+btn(t('اختيار ملف المحرك','Choose engine ZIP'),'pick()'))+`<div class="g">${stat(t('الكلمات','Words'),'—','words')+stat(t('الأزواج','Word Pairs'),'—','pairs')+stat(t('اللغات','Languages'),'—','langCount')+stat(t('آخر تدريب','Last training'),'—','lastTraining')}</div>`+card(go('exp',t('مستكشف المحرك','Engine Explorer'))+go('langs',t('إحصائيات اللغات','Language Statistics')))],
 imp:['استيراد المحادثات','Import',impView],
-proc:['معالجة البيانات','Data Processing',()=>card([['cleanText','تنظيف النصوص','Clean text'],['removeEmpty','إزالة الفارغ','Remove empty'],['removeDuplicates','إزالة المكرر','Remove duplicates'],['keepDiacritics','الحفاظ على التشكيل','Keep diacritics']].map(x=>row(t(x[1],x[2]),sw(OPT[x[0]],`setOpt('${x[0]}',this.checked)`))).join('')+((D.importedFiles&&D.importedFiles.length)?btn(t('إعادة المعالجة بالإعدادات دي','Reprocess with these settings'),"call('startProcessing')"):''))+`<div class="g">${stat(t('الرسائل','Messages'),'—','messages')+stat(t('الكلمات','Words'),'—','extracted')+stat(t('مكرر','Duplicates'),'—','duplicates')+stat(t('أزواج','Pairs'),'—','extractedPairs')}</div>`+btn(t('مراجعة التدريب','Review training'),"nav('train')")],
-train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btn(t('عرض تقرير فحص الجودة','View Quality check report'),"nav('quality')")+btn(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btn(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btn(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')")+btn(t('إعادة التدريب من الصفر (مسح العدّادات السابقة)','Retrain from scratch (clear previous counts)'),"askRetrain()"))],
-quality:['فحص الجودة','Quality check',qualityView],
+proc:['معالجة البيانات','Data Processing',()=>card([['cleanText','تنظيف النصوص وحذف الروابط','Clean text & drop links'],['removeEmpty','إزالة الفارغ','Remove empty'],['removeDuplicates','إزالة المكرر','Remove duplicates'],['keepDiacritics','الحفاظ على التشكيل','Keep diacritics']].map(x=>row(t(x[1],x[2]),sw(OPT[x[0]],`setOpt('${x[0]}',this.checked)`))).join('')+((D.importedFiles&&D.importedFiles.length)?btnSec(t('إعادة المعالجة من البداية','Reprocess from scratch'),"ask(t('متأكد من إعادة معالجة كل الملفات من البداية بالإعدادات الحالية؟','Reprocess all imported files from scratch with these settings?'),()=>call('startProcessing'))"):''))+`<div class="g">${stat(t('الرسائل','Messages'),'—','messages')+stat(t('الكلمات','Words'),'—','extracted')+stat(t('مكرر / محذوف','Dup / dropped'),'—','duplicates')+stat(t('أزواج','Pairs'),'—','extractedPairs')}</div>`+btn(t('مراجعة التدريب','Review training'),"nav('train')")],
+train:['مركز التدريب','Training Center',()=>card([[t('كلمات جديدة (≥ 5)','New words (≥ 5)'),val('newWords','—')],[t('كلمات موجودة','Existing words'),val('oldWords','—')],[t('أزواج / ثلاثيات (≥ 3)','Pairs / triples (≥ 3)'),val('newPairs','—')],[t('عربي / إنجليزي','Arabic / English'),val('split','—')]].map(x=>row(x[0],`<b>${x[1]}</b>`)).join(''))+trainImpactCard()+card(row(t('تجربة بدون تعديل الملفات (Dry Run)','Dry Run (no file changes)'),sw(dry,'dry=this.checked'))+row(t('نسخة احتياطية قبل الكتابة','Backup before writing'),`<b>${t('دايمًا','Always')}</b>`))+card(`<div class="bar"><i id="pb" style="width:${pct}%"></i></div><p id="st">${pct?pct+'%':t('جاهز','Ready')}</p>`+(running?btn(t('إلغاء التدريب','Cancel training'),"call('cancelTraining')"):btn(t('ابدأ التدريب','Start training'),"call('startTraining',dry)")))+card(btnSec(t('تصدير المحرك المدرَّب (ZIP)','Export trained bundle (ZIP)'),"call('exportEngine')")+btnSec(t('تصدير glass-keyboard-backup.txt (رسائلي فقط)','Export glass-keyboard-backup.txt (my messages)'),"call('exportGlassBackup')")+btnSec(t('جرّب المحرك (قبل / بعد)','Try the engine (Before / After)'),"nav('try')")+btnSec(t('عرض فرق تعديل Dictionary.kt','View Dictionary.kt diff'),"nav('diff')"))],
 try:['تجربة المحرك','Try Engine',tryView],
 diff:['فرق تعديل Dictionary.kt','Dictionary.kt Diff',diffView],
 exp:['مستكشف المحرك','Engine Explorer',expView],
 langs:['إحصائيات اللغات','Languages',langsView],
 hist:['سجل التدريب','Training History',histView],
 set:['الإعدادات','Settings',()=>card(row(t('ملف المحرك','Engine file'),`<button onclick="pick()">${t('اختيار','Choose')}</button>`)+row(t('اهتزاز خفيف','Haptics'),sw(hap,"setOpt('haptics',this.checked)"))+row(t('استعادة نسخة احتياطية','Restore backup'),`<button onclick="ask(t('متأكد من استعادة النسخة الاحتياطية؟','Restore the previous backup?'),()=>call('restoreBackup'))">${t('استعادة','Restore')}</button>`)+row(t('مسح البيانات المستوردة','Clear imported data'),`<button onclick="ask(t('متأكد من مسح كل المحادثات والعدّادات المستوردة؟','Clear all imported chats and counts?'),()=>call('clearImportedData'))">${t('مسح','Clear')}</button>`))+card(`<b>Lens Engine Trainer</b><p class="mu">${t('تحليل وتدريب محرك لوحة مفاتيح Lens','Analyse and train the Lens keyboard engine')}</p><div style="display:flex;gap:12px;align-items:end">${logo(72)+logo(48)+logo(28)}</div>`)],
-more:['المزيد','More',()=>card(['proc','quality','exp','langs','try','diff','hist','set'].map(k=>go(k,t(S[k][0],S[k][1]))).join(''))]
+more:['المزيد','More',()=>card(['proc','exp','langs','try','diff','hist','set'].map(k=>go(k,t(S[k][0],S[k][1]))).join(''))]
 };
 
 function drawWork(){
@@ -309,7 +353,7 @@ window.Lens={
     if(onlyWorkTick&&!running)drawWork();else draw();
   },
   progress(p){pct=p;draw()},
-  done(o){running=false;pct=100;if(o&&o.hasQuality&&s!=='quality'){stack.push(s);s='quality'}draw()},
+  done(o){running=false;pct=100;draw()},
   error(m){running=false;alertMsg(m);draw()},
   tryResult(o){tryData=o;draw()},
   evalResult(o){evalData=o;draw()},

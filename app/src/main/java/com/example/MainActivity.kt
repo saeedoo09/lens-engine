@@ -26,6 +26,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.data.TrainerDatabase
 import com.example.engine.export.DictionaryPatcher
 import com.example.engine.export.ExportManager
+import com.example.engine.export.GlassBackupExporter
 import com.example.engine.io.SafeZipExtractor
 import com.example.engine.lens.LexBuilder
 import com.example.engine.lens.LexReader
@@ -35,11 +36,8 @@ import com.example.engine.port.EnginePort
 import com.example.engine.port.TrainedLexiconStore
 import com.example.engine.processing.ChatImporter
 import com.example.engine.processing.ProcessingService
+import com.example.engine.processing.SenderScanner
 import com.example.engine.train.BackupManager
-import com.example.engine.train.QualityCheckEngine
-import com.example.engine.train.QualityItem
-import com.example.engine.train.QualityReport
-import com.example.engine.train.QualityStatus
 import com.example.engine.train.TrainingCaps
 import com.example.engine.train.TrainingEngine
 import com.example.ui.TrainerBridge
@@ -74,8 +72,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     private var pendingMissingFileName: String? = null
     private var pendingStartProcessingAfterPermission = false
     private var currentResetProcessing = false
-    private var pendingExportOverride = false
-    private var pendingRetrainAfterProcessing = false
 
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -115,9 +111,13 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
     private val exportZipLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
-        val override = pendingExportOverride
-        pendingExportOverride = false
-        if (uri != null) handleExportZip(uri, override)
+        if (uri != null) handleExportZip(uri)
+    }
+
+    private val exportGlassBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        if (uri != null) handleExportGlassBackup(uri)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -194,12 +194,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     refreshDatabaseSummary()
                     pushWork(active = false, pct = st.pct, stage = st.stage, detail = st.detail)
                     if (st.error != null) pushError(st.error)
-                    if (st.stage == "done" && pendingRetrainAfterProcessing) {
-                        pendingRetrainAfterProcessing = false
-                        onStartTraining(dryRun = false)
-                    } else if (st.stage == "cancelled" || st.stage == "error") {
-                        pendingRetrainAfterProcessing = false
-                    }
                 }
             }
         }
@@ -297,9 +291,12 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     database.dao().clearSeenMessages()
                     database.dao().clearHoldout()
                 }
+                stateStore.clearSenderData()
                 refreshDatabaseSummary()
                 pushState()
             } else {
+                val scan = withContext(Dispatchers.IO) { SenderScanner.scan(remaining) }
+                stateStore.saveSenderScan(scan)
                 refreshDatabaseSummary()
                 pushState()
                 startProcessingWithPermission(resetFirst = true)
@@ -324,7 +321,7 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 dao.clearHoldout()
                 File(filesDir, "imported_chats").deleteRecursively()
             }
-            stateStore.clearSystemFiltered()
+            stateStore.clearSenderData()
             refreshDatabaseSummary()
             pushState()
         }
@@ -342,7 +339,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         trainingCancelled.set(false)
         workCancelled.set(false)
         workActive = true
-        if (!dryRun) stateStore.clearQualityReport()
         pushWork(true, 5, "training", if (dryRun) "DRY RUN" else "REAL")
         lifecycleScope.launch {
             var committed = false
@@ -368,39 +364,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                     pushWork(false, 0, "cancelled", "")
                 } else {
                     if (!result.dryRun) committed = true
-                    var qualityReport: QualityReport? = null
-                    if (!result.dryRun) {
-                        pushWork(true, 96, "quality_check", "Quality check")
-                        qualityReport = withContext(Dispatchers.IO) {
-                            runCatching {
-                                QualityCheckEngine.run(
-                                    QualityCheckEngine.Request(
-                                        trainedDir = trainedDir,
-                                        langs = result.perLang.map { it.lang },
-                                        originalSeedLines = result.originalSeedLines,
-                                        trainingResult = result,
-                                        systemSkippedByFile = stateStore.systemFiltered(),
-                                        dictionaryFile = findProjectDictionaryFile(),
-                                        generatedAt = result.dateLabel
-                                    )
-                                )
-                            }.getOrElse { t ->
-                                QualityReport(
-                                    generatedAt = result.dateLabel,
-                                    items = listOf(
-                                        QualityItem(
-                                            id = "quality_engine",
-                                            status = QualityStatus.FAIL,
-                                            summary = "Quality check crashed before completing: ${t.message ?: t.javaClass.simpleName}",
-                                            count = 1,
-                                            examples = listOf(t.message ?: t.javaClass.simpleName)
-                                        )
-                                    )
-                                )
-                            }
-                        }
-                        stateStore.saveQualityReport(qualityReport)
-                    }
                     stateStore.saveTrainingSummary(
                         dryRun = result.dryRun,
                         wordsAdded = result.wordsAdded,
@@ -424,8 +387,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                         put("trigrams", result.trigramsAdded)
                         put("loadMs", result.totalLoadMs)
                         put("heapDeltaBytes", result.totalHeapDeltaBytes)
-                        put("hasQuality", qualityReport != null)
-                        put("qualityPassed", qualityReport?.allPassed == true)
                     }
                     evalJs("window.Lens&&window.Lens.done($summaryJson)")
                 }
@@ -437,22 +398,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                 trainingRunning.set(false)
                 workActive = false
             }
-        }
-    }
-
-    override fun onRetrainFromScratch() {
-        if (workActive || ProcessingService.isBusy() || trainingRunning.get()) {
-            pushError(localizeError("busy_processing"))
-            return
-        }
-        lifecycleScope.launch {
-            val files = withContext(Dispatchers.IO) { database.dao().getAllFiles() }
-            if (files.isEmpty()) {
-                pushError(localizeError("retrain_no_files"))
-                return@launch
-            }
-            pendingRetrainAfterProcessing = true
-            startProcessingWithPermission(resetFirst = true)
         }
     }
 
@@ -476,7 +421,6 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             try {
                 withContext(Dispatchers.IO) { backupManager.restoreLatest() }
                 stateStore.setHasBackup(backupManager.latestManifest() != null)
-                stateStore.clearQualityReport()
                 pushState()
                 pushError(localizeError("backup_restored"))
             } catch (_: Throwable) {
@@ -494,30 +438,32 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             pushError(localizeError("export_no_training"))
             return
         }
-        val report = stateStore.qualityReport()
-        if (report == null || !report.allPassed) {
-            pushError(localizeError(if (report == null) "quality_blocked_not_run" else "quality_blocked"))
-            evalJs("window.Lens&&window.Lens.nav&&window.Lens.nav('quality')")
-            return
-        }
-        pendingExportOverride = false
         runOnUiThread {
             exportZipLauncher.launch("lens-trained-export.zip")
         }
     }
 
-    override fun onExportEngineAnyway() {
+    override fun onExportGlassBackup() {
         if (workActive || ProcessingService.isBusy()) {
             pushError(localizeError("busy_processing"))
             return
         }
-        if (!trainedDir.isDirectory || trainedDir.listFiles().isNullOrEmpty()) {
-            pushError(localizeError("export_no_training"))
-            return
-        }
-        pendingExportOverride = true
-        runOnUiThread {
-            exportZipLauncher.launch("lens-trained-export.zip")
+        lifecycleScope.launch {
+            val allFiles = withContext(Dispatchers.IO) { database.dao().getAllFiles() }
+            if (allFiles.isEmpty()) {
+                pushError(localizeError("backup_export_no_chats"))
+                return@launch
+            }
+            val detected = stateStore.buildStateJson().let {
+                runCatching { JSONObject(it).optJSONArray("detectedSenders")?.length() ?: 0 }.getOrDefault(0)
+            }
+            if (detected > 0 && stateStore.getMySendersOrNull() == null) {
+                pushError(localizeError("backup_export_pick_sender"))
+                return@launch
+            }
+            runOnUiThread {
+                exportGlassBackupLauncher.launch(GlassBackupExporter.FILE_NAME)
+            }
         }
     }
 
@@ -683,6 +629,56 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
         }
     }
 
+    override fun onScanSenders() {
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        workActive = true
+        workCancelled.set(false)
+        pushWork(true, 10, "scanning_senders", "")
+        lifecycleScope.launch {
+            try {
+                val scan = withContext(Dispatchers.IO) {
+                    SenderScanner.scan(database.dao().getAllFiles()) { workCancelled.get() }
+                }
+                stateStore.saveSenderScan(scan)
+                pushWork(false, 100, "done", "")
+                pushState()
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("import_failed"))
+            } finally {
+                workActive = false
+            }
+        }
+    }
+
+    override fun onSetSenderFilter(enabled: Boolean, sendersJson: String, excludedIdsJson: String) {
+        val senders = LinkedHashSet<String>()
+        runCatching {
+            val arr = JSONArray(sendersJson)
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) senders += s
+            }
+        }
+        val excludedIds = HashSet<Long>()
+        runCatching {
+            val arr = JSONArray(excludedIdsJson)
+            for (i in 0 until arr.length()) {
+                excludedIds += arr.optLong(i)
+            }
+        }
+        stateStore.setSenderFilter(enabled, senders, excludedIds)
+        pushState()
+    }
+
+    override fun onClearSkippedFiles() {
+        stateStore.clearSkippedFiles()
+        pushState()
+    }
+
     private fun handleEngineZip(uri: Uri) {
         if (workActive) return
         workCancelled.set(false)
@@ -807,7 +803,15 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                         onProgress = { pct, detail -> pushWork(true, pct, "importing_chats", detail) }
                     )
                 }
-                stateStore.saveImportReport(summary.skippedFiles)
+                stateStore.saveSkippedFiles(summary.skippedFiles)
+                if (summary.addedFiles.isNotEmpty() && !workCancelled.get()) {
+                    pushWork(true, 92, "scanning_senders", "")
+                    val allFiles = withContext(Dispatchers.IO) { database.dao().getAllFiles() }
+                    val scan = withContext(Dispatchers.IO) {
+                        SenderScanner.scan(allFiles) { workCancelled.get() }
+                    }
+                    stateStore.saveSenderScan(scan)
+                }
                 refreshDatabaseSummary()
                 if (workCancelled.get()) {
                     pushWork(false, 0, "cancelled", "")
@@ -997,16 +1001,15 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
             "export_ok_no_dict" -> if (ar) "تم التصدير (ملفات TSV فقط — لم يُعثر على Dictionary.kt)." else "Exported TSVs only (Dictionary.kt was not found in the project)."
             "unsupported_dictionary" -> if (ar) "إصدار Dictionary.kt غير مطابق — لم يتم التصدير لتجنب تعديل ناقص." else "Unsupported Dictionary.kt version — export cancelled to avoid a partial patch."
             "export_failed" -> if (ar) "تعذر تصدير ملف ZIP." else "Could not export the ZIP bundle."
-            "quality_blocked" -> if (ar) "فشل فحص الجودة. أصلح المشاكل أو اختر «تصدير على أي حال»." else "Quality check failed. Fix the issues or choose Export anyway."
-            "quality_blocked_not_run" -> if (ar) "فحص الجودة لم يُشغّل بعد. نفّذ تدريبًا فعليًا أولًا أو اختر «تصدير على أي حال»." else "Quality check has not run. Run a real training first or choose Export anyway."
-            "export_ok_override" -> if (ar) "تم التصدير مع تجاهل فشل فحص الجودة (تصدير على أي حال)." else "Exported using Export anyway (Quality check was not fully passing)."
-            "retrain_no_files" -> if (ar) "لا توجد ملفات محادثات مستوردة لإعادة المعالجة والتدريب من جديد." else "No imported chat files are available to reprocess and retrain from scratch."
+            "backup_export_no_chats" -> if (ar) "استورد محادثات أولًا قبل تصدير glass-keyboard-backup.txt." else "Import chats first before exporting glass-keyboard-backup.txt."
+            "backup_export_pick_sender" -> if (ar) "اختر اسمك من فلتر المرسلين أولًا لضمان تصدير رسائلك فقط." else "Select your name(s) in the sender filter first so only your messages are exported."
+            "backup_export_ok" -> if (ar) "تم تصدير glass-keyboard-backup.txt بنجاح." else "Exported glass-keyboard-backup.txt successfully."
+            "backup_export_failed" -> if (ar) "تعذر تصدير glass-keyboard-backup.txt." else "Could not export glass-keyboard-backup.txt."
             else -> if (ar) "تعذر قراءة الملف. تأكد أنه ملف ZIP سليم." else "Could not read the file. Make sure it is a valid ZIP."
         }
     }
 
-    private fun handleExportZip(uri: Uri, allowQualityOverride: Boolean) {
-        val report = stateStore.qualityReport()
+    private fun handleExportZip(uri: Uri) {
         lifecycleScope.launch {
             try {
                 val summary = withContext(Dispatchers.IO) {
@@ -1016,24 +1019,55 @@ class MainActivity : ComponentActivity(), TrainerBridge.Callbacks {
                             output = out,
                             trainedDir = trainedDir,
                             dictionaryFile = dictFile,
-                            qualityReport = report,
-                            allowQualityOverride = allowQualityOverride
+                            allowQualityOverride = true
                         )
                     } ?: error("open_out_failed")
                 }
-                val overridden = allowQualityOverride && (report == null || !report.allPassed)
-                val key = when {
-                    overridden -> "export_ok_override"
-                    summary.hasPatchedDictionary -> "export_ok"
-                    else -> "export_ok_no_dict"
-                }
+                val key = if (summary.hasPatchedDictionary) "export_ok" else "export_ok_no_dict"
                 pushError("${localizeError(key)} (${summary.entryNames.size})")
-            } catch (e: ExportManager.QualityGateException) {
-                pushError(localizeError(if (e.qualityReport == null) "quality_blocked_not_run" else "quality_blocked"))
             } catch (_: DictionaryPatcher.UnsupportedDictionaryException) {
                 pushError(localizeError("unsupported_dictionary"))
             } catch (_: Throwable) {
                 pushError(localizeError("export_failed"))
+            }
+        }
+    }
+
+    private fun handleExportGlassBackup(uri: Uri) {
+        if (workActive || ProcessingService.isBusy()) {
+            pushError(localizeError("busy_processing"))
+            return
+        }
+        workActive = true
+        workCancelled.set(false)
+        pushWork(true, 15, "exporting_backup", GlassBackupExporter.FILE_NAME)
+        lifecycleScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val files = database.dao().getAllFiles()
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        GlassBackupExporter.export(
+                            output = out,
+                            files = files,
+                            mySenders = stateStore.getMySendersOrNull(),
+                            excludedFileIds = stateStore.getExcludedFileIds(),
+                            keepDiacritics = stateStore.getOption("keepDiacritics", true),
+                            cleanText = stateStore.getOption("cleanText", true),
+                            removeEmpty = stateStore.getOption("removeEmpty", true),
+                            isCancelled = { workCancelled.get() }
+                        )
+                    } ?: error("open_out_failed")
+                }
+                pushWork(false, 100, "done", "")
+                pushError(
+                    "${localizeError("backup_export_ok")} " +
+                        "(msgs=${summary.messagesUsed}, AR=${summary.arWords}, EN=${summary.enWords})"
+                )
+            } catch (_: Throwable) {
+                pushWork(false, 0, "error", "")
+                pushError(localizeError("backup_export_failed"))
+            } finally {
+                workActive = false
             }
         }
     }

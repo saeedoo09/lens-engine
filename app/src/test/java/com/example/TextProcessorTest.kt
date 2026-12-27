@@ -12,11 +12,17 @@ class TextProcessorTest {
     @Test
     fun `cleans urls emails phones invisible chars and rejects invalid words`() {
         val opts = TextProcessor.Options(cleanText = true, removeEmpty = true, keepDiacritics = true)
-        val raw = "Visit https://example.com or email a@b.com call +20 100 123 4567\u200B hello world123 " + "x".repeat(45)
+        // Messages containing links MUST be dropped completely
+        assertNull(TextProcessor.process("Visit https://example.com right now", opts))
+        assertNull(TextProcessor.process("Check www.example.org today", opts))
+        assertNull(TextProcessor.process("Join t.me/mygroup now", opts))
+
+        // Emails, phone numbers, invisible chars, digits, and >40-char tokens still filtered
+        val raw = "Email a@b.com call +20 100 123 4567\u200B hello world123 http https www " + "x".repeat(45)
         val processed = TextProcessor.process(raw, opts)
         assertNotNull(processed)
         assertEquals("en", processed!!.lang)
-        assertEquals(listOf("Visit", "or", "email", "call", "hello"), processed.words)
+        assertEquals(listOf("Email", "call", "hello"), processed.words)
     }
 
     @Test

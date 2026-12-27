@@ -154,9 +154,14 @@ class ProcessingService : Service() {
 
         try {
             val engine = ChatProcessorEngine(TrainerDatabase.get(this))
-            val stats = engine.processAll(
+            val onlyMy = store.isOnlyMyMessages()
+            val mySenders = store.getMySendersOrNull()
+            engine.processAll(
                 options = options,
                 resetFirst = resetFirst,
+                allowedSenders = if (onlyMy) (mySenders ?: emptySet()) else mySenders,
+                excludedFileIds = store.getExcludedFileIds(),
+                onlyMyMessages = onlyMy,
                 isCancelled = { cancelEpoch.get() != myCancelEpoch || runGeneration.get() != myGen },
                 onProgress = { pct, fileName, msgs ->
                     if (runGeneration.get() != myGen) return@processAll
@@ -172,18 +177,6 @@ class ProcessingService : Service() {
                 }
             )
             if (runGeneration.get() == myGen) {
-                runCatching {
-                    val files = TrainerDatabase.get(this).dao().getAllFiles()
-                    val idToName = files.associate { it.id to it.fileName }
-                    val byName = LinkedHashMap<String, Int>()
-                    if (!resetFirst) byName.putAll(store.systemFiltered())
-                    for ((id, count) in stats.systemSkippedByFile) {
-                        if (count <= 0) continue
-                        val name = idToName[id] ?: "file#$id"
-                        byName[name] = (byName[name] ?: 0) + count
-                    }
-                    store.saveSystemFiltered(byName)
-                }
                 val cancelled = cancelEpoch.get() != myCancelEpoch
                 _status.value = LiveStatus(
                     active = false,

@@ -70,30 +70,32 @@ class ChatImportReportingTest {
             )
         )
 
-        assertEquals(2, summary.addedFiles.size)
-        assertEquals(4, summary.skippedInvalid)
-        val skippedReasons = summary.skippedFiles.associate { it.fileName to it.reason }
-        assertEquals("unsupported_json_layout", skippedReasons["mystery.json"])
+        assertEquals(3, summary.addedFiles.size)
+        assertEquals(3, summary.skippedInvalid)
+        val skippedReasons = summary.skippedFiles.associate { it.name to it.reasonCode }
         assertEquals("unsupported_extension", skippedReasons["photo.png"])
         assertEquals("invalid_zip", skippedReasons["broken.zip"])
         assertEquals("empty_file", skippedReasons["empty.txt"])
-        assertEquals(setOf("valid.txt", "notes_only.txt"), summary.addedFiles.map { it.fileName }.toSet())
-        assertTrue(summary.addedFiles.all { it.format == "plain_txt" })
+        assertEquals(setOf("valid.txt", "notes_only.txt", "mystery.json"), summary.addedFiles.map { it.fileName }.toSet())
 
         val store = TrainerStateStore(ApplicationProvider.getApplicationContext<Context>())
-        store.saveImportReport(summary.skippedFiles)
+        store.saveSkippedFiles(summary.skippedFiles)
 
         val stats = engine.processAll(TextProcessor.Options(removeDuplicates = false))
         assertEquals(2, stats.messages)
         val files = db.dao().getAllFiles().associateBy { it.fileName }
         val valid = files.getValue("valid.txt")
         val zero = files.getValue("notes_only.txt")
+        val mystery = files.getValue("mystery.json")
         assertEquals("done", valid.status)
         assertEquals(2, valid.messageCount)
         assertNull(valid.errorCode)
         assertEquals("done", zero.status)
         assertEquals(0, zero.messageCount)
         assertEquals("zero_messages", zero.errorCode)
+        assertEquals("unknown_json", mystery.format)
+        assertEquals(0, mystery.messageCount)
+        assertEquals("unknown_json", mystery.errorCode)
 
         store.updateProcessingSummary(
             files = db.dao().getAllFiles(),
@@ -115,7 +117,7 @@ class ChatImportReportingTest {
         val skippedJson = state.getJSONArray("skippedFiles")
         val reportedSkips = (0 until skippedJson.length()).associate { i ->
             val obj = skippedJson.getJSONObject(i)
-            obj.getString("name") to obj.getString("reason")
+            obj.getString("name") to obj.getString("reasonCode")
         }
         assertEquals(skippedReasons, reportedSkips)
 

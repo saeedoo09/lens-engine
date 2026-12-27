@@ -27,105 +27,99 @@ object TextProcessor {
         val trigrams: List<Triple<String, String, String>>
     )
 
-    private val URL_REGEX = Regex("""(?i)\b(?:https?://|www\.)\S+|\b[a-z0-9-]+\.(?:com|net|org|io|eg|me|co|edu|gov|app)(?:/\S*)?""")
+    private val URL_REGEX = Regex("""(?i)\b(?:https?://|www\.)\S+|\b[a-z0-9-]+\.(?:com|net|org|io|eg|me|co|edu|gov|app|ly|tk|xyz)(?:/\S*)?""")
+    private val BANNED_URL_TOKENS = setOf("http", "https", "www")
     private val EMAIL_REGEX = Regex("""(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}""")
     private val PHONE_REGEX = Regex("""\+?\d[\d\s\-().]{6,}\d""")
     private val INVISIBLE_REGEX = Regex("""[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]""")
     private val SPACE_REGEX = Regex("""\s+""")
     private val SENTENCE_SPLIT_REGEX = Regex("""[.!?؟\n\r]+""")
+    private val HTML_ENTITY_REGEX = Regex("""&(?:#(\d+)|#x([0-9a-fA-F]+)|(quot|apos|amp|lt|gt|nbsp));""", RegexOption.IGNORE_CASE)
+    private val HTML_ENTITY_ARTIFACT_TOKENS = setOf("quot", "apos", "amp", "lt", "gt", "nbsp", "#39", "#x27")
+    private val HTML_NUMERIC_ARTIFACT_TOKEN = Regex("""^#x?[0-9a-f]+$""", RegexOption.IGNORE_CASE)
 
-    private val HTML_ENTITY_REGEX = Regex("""&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]{1,31}));""")
-    private val HTML_ENTITY_ARTIFACT_REGEX = Regex("""(?i)(?:&(?:quot|apos|amp|lt|gt|nbsp|#39|#x27|#x2f|#x3a|#x2e|#\d+);|(?:^|\t)(?:quot|apos|amp|#39)(?:\t|$))""")
-    private val ENTITY_TOKEN_SET = setOf("quot", "apos", "amp", "#39")
+    /** True when raw text contains a URL/link (used to drop link-spam messages completely). */
+    fun containsLink(raw: String): Boolean = URL_REGEX.containsMatchIn(EMAIL_REGEX.replace(raw, " "))
 
-    private val NAMED_ENTITIES = mapOf(
-        "quot" to "\"",
-        "apos" to "'",
-        "amp" to "&",
-        "lt" to "<",
-        "gt" to ">",
-        "nbsp" to " ",
-        "ensp" to " ",
-        "emsp" to " ",
-        "thinsp" to " ",
-        "ndash" to "\u2013",
-        "mdash" to "\u2014",
-        "hellip" to "\u2026",
-        "lsquo" to "\u2018",
-        "rsquo" to "\u2019",
-        "ldquo" to "\u201C",
-        "rdquo" to "\u201D",
-        "laquo" to "\u00AB",
-        "raquo" to "\u00BB",
-        "copy" to "\u00A9",
-        "reg" to "\u00AE",
-        "trade" to "\u2122",
-        "zwnj" to "\u200C",
-        "zwj" to "\u200D",
-        "lrm" to "\u200E",
-        "rlm" to "\u200F"
-    )
-
-    /**
-     * Decodes HTML entities (named, numeric decimal/hex and double-encoded forms such as
-     * `&amp;quot;`) before any URL/tokenization work so words like `quot`, `apos`, `amp`
-     * or `#39` never reach the trainer.
-     */
+    /** Decodes single- and multi-encoded HTML entities (e.g. &amp;quot; -> ", &amp;amp;#39; -> '). */
     fun decodeHtmlEntities(raw: String): String {
-        if (raw.isEmpty() || !raw.contains('&')) return raw
-        var current = raw
-        repeat(8) {
-            var changed = false
-            val next = HTML_ENTITY_REGEX.replace(current) { match ->
-                val decimal = match.groupValues[1]
-                val hex = match.groupValues[2]
-                val named = match.groupValues[3]
-                val replacement: String? = when {
-                    decimal.isNotEmpty() -> decodeCodePoint(decimal.toIntOrNull())
-                    hex.isNotEmpty() -> decodeCodePoint(hex.toIntOrNull(16))
-                    named.isNotEmpty() -> NAMED_ENTITIES[named.lowercase()]
-                    else -> null
-                }
-                if (replacement != null) {
-                    changed = true
-                    replacement
-                } else {
-                    match.value
+        if (!raw.contains('&')) return raw
+        var cur = raw
+        repeat(4) {
+            val next = HTML_ENTITY_REGEX.replace(cur) { m ->
+                val dec = m.groupValues[1]
+                val hex = m.groupValues[2]
+                val named = m.groupValues[3].lowercase(java.util.Locale.US)
+                when {
+                    dec.isNotEmpty() -> dec.toIntOrNull()?.takeIf { it in 1..0x10FFFF }?.let { String(Character.toChars(it)) } ?: m.value
+                    hex.isNotEmpty() -> hex.toIntOrNull(16)?.takeIf { it in 1..0x10FFFF }?.let { String(Character.toChars(it)) } ?: m.value
+                    named == "quot" -> "\""
+                    named == "apos" -> "'"
+                    named == "amp" -> "&"
+                    named == "lt" -> "<"
+                    named == "gt" -> ">"
+                    named == "nbsp" -> " "
+                    else -> m.value
                 }
             }
-            current = next
-            if (!changed) return current
+            if (next == cur) return cur
+            cur = next
         }
-        return current
-    }
-
-    private fun decodeCodePoint(code: Int?): String? {
-        if (code == null || code <= 0 || code > 0x10FFFF) return null
-        if (code in 0xD800..0xDFFF) return null
-        // Allow tab/newline as separators; drop other C0/C1 control entity references.
-        if (code < 0x20 && code != '\t'.code && code != '\n'.code) return null
-        return String(Character.toChars(code))
+        return cur
     }
 
     fun isHtmlEntityArtifactToken(token: String): Boolean {
-        val low = token.lowercase()
-        if (low in ENTITY_TOKEN_SET) return true
-        if (low.startsWith("&") && low.endsWith(";")) return true
-        return low.contains("&quot;") || low.contains("&apos;") || low.contains("&amp;") || low.contains("&#39;")
+        val low = token.trim().lowercase(java.util.Locale.US)
+        if (low.isEmpty()) return false
+        return low in HTML_ENTITY_ARTIFACT_TOKENS || HTML_NUMERIC_ARTIFACT_TOKEN.matches(low)
     }
 
-    /** Detects leftover HTML entity artifacts in a raw TSV line (including `&amp;quot;`). */
     fun containsHtmlEntityArtifact(line: String): Boolean {
-        val decoded = decodeHtmlEntities(line)
-        if (HTML_ENTITY_ARTIFACT_REGEX.containsMatchIn(line) || HTML_ENTITY_ARTIFACT_REGEX.containsMatchIn(decoded)) {
-            return true
+        if (HTML_ENTITY_REGEX.containsMatchIn(line)) return true
+        val parts = line.split('\t', ' ')
+        return parts.any { tok ->
+            val clean = tok.trim().trim('"', '\'', '“', '”', ',', '.', ';', ':')
+            isHtmlEntityArtifactToken(clean)
         }
-        val tokens = line.split('\t').dropLast(1)
-        return tokens.any { isHtmlEntityArtifactToken(it) }
+    }
+
+    fun isSystemMessage(raw: String): Boolean = SystemMessageFilter.isSystemMessage(raw)
+
+    fun isArabicLetter(c: Char): Boolean {
+        if (!Character.isLetter(c)) return false
+        return c in '\u0620'..'\u064A' ||
+            c in '\u066E'..'\u06D3' ||
+            c == '\u06D5' ||
+            c in '\u06EE'..'\u06EF' ||
+            c in '\u06FA'..'\u06FF' ||
+            c in '\u0750'..'\u077F' ||
+            c in '\u08A0'..'\u08FF'
+    }
+
+    fun isLatinLetter(c: Char): Boolean {
+        if (!Character.isLetter(c)) return false
+        return c in 'a'..'z' || c in 'A'..'Z' || c in '\u00C0'..'\u024F'
+    }
+
+    fun isWordInLangScript(lang: String, word: String): Boolean {
+        if (word.isEmpty()) return false
+        var hasTargetLetter = false
+        for (c in word) {
+            if (!Character.isLetter(c)) continue
+            val ok = if (lang == "ar") isArabicLetter(c) else isLatinLetter(c)
+            if (!ok) return false
+            hasTargetLetter = true
+        }
+        return hasTargetLetter
+    }
+
+    fun hasWrongScript(lang: String, token: String): Boolean {
+        if (token == START_MARKER || token.isBlank()) return false
+        return !isWordInLangScript(lang, token)
     }
 
     fun cleanMessage(raw: String, options: Options): String {
-        var text = decodeHtmlEntities(raw).replace(INVISIBLE_REGEX, "")
+        var text = raw.replace(INVISIBLE_REGEX, "")
         if (options.cleanText) {
             text = EMAIL_REGEX.replace(text, " ")
             text = URL_REGEX.replace(text, " ")
@@ -148,68 +142,17 @@ object TextProcessor {
         var lat = 0
         for (c in text) {
             when {
-                isArabicLetter(c) -> ar++
-                isLatinLetter(c) -> lat++
+                c in '\u0600'..'\u06FF' || c in '\u0750'..'\u077F' || c in '\u08A0'..'\u08FF' -> ar++
+                c in 'a'..'z' || c in 'A'..'Z' || c in '\u00C0'..'\u024F' -> lat++
             }
         }
         if (ar == 0 && lat == 0) return null
         return if (ar >= lat) "ar" else "en"
     }
 
-    fun isArabicLetter(c: Char): Boolean = c.isLetter() && (
-        c in '\u0600'..'\u06FF' || c in '\u0750'..'\u077F' || c in '\u08A0'..'\u08FF' ||
-            c in '\uFB50'..'\uFDFF' || c in '\uFE70'..'\uFEFF'
-        )
-
-    fun isArabicDiacriticOrTatweel(c: Char): Boolean =
-        c in '\u064B'..'\u065F' || c == '\u0670' || c == '\u0640' || c in '\u06D6'..'\u06ED'
-
-    fun isLatinLetter(c: Char): Boolean = c.isLetter() && (
-        c in 'a'..'z' || c in 'A'..'Z' || c in '\u00C0'..'\u00D6' || c in '\u00D8'..'\u00F6' ||
-            c in '\u00F8'..'\u024F' || c in '\u1E00'..'\u1EFF'
-        )
-
-    /**
-     * True only when every letter/symbol in [word] belongs to the expected language script.
-     * English allows internal apostrophes; Arabic allows diacritics/tatweel.
-     */
-    fun isWordInLangScript(lang: String, word: String): Boolean {
-        if (word.isEmpty()) return false
-        var hasLetter = false
-        for (c in word) {
-            if (lang == "ar") {
-                when {
-                    isArabicLetter(c) -> hasLetter = true
-                    isArabicDiacriticOrTatweel(c) -> {}
-                    else -> return false
-                }
-            } else {
-                when {
-                    isLatinLetter(c) -> hasLetter = true
-                    c == '\'' || c == '\u2019' -> {}
-                    else -> return false
-                }
-            }
-        }
-        return hasLetter
-    }
-
-    /** Returns true when [word] is a script-pure word that contains a foreign-script letter. */
-    fun hasWrongScript(lang: String, word: String): Boolean {
-        if (word.isEmpty() || word == START_MARKER) return false
-        val hasLetter = word.any { it.isLetter() }
-        if (!hasLetter) return false
-        if (isWordInLangScript(lang, word)) return false
-        // A token with non-script punctuation but otherwise correct script is handled by content safety.
-        return if (lang == "ar") {
-            word.any { isLatinLetter(it) || (it.isLetter() && !isArabicLetter(it)) }
-        } else {
-            word.any { it.isLetter() && !isLatinLetter(it) }
-        }
-    }
-
     fun isValidWord(word: String): Boolean {
         if (word.isEmpty() || word.length > MAX_WORD_LEN) return false
+        if (word.lowercase(java.util.Locale.US) in BANNED_URL_TOKENS) return false
         var hasLetter = false
         for (c in word) {
             if (c.isDigit() || Character.isISOControl(c) || c == '\t' || c == '\n' || c == '\r' || c == '\u0001') {
@@ -230,12 +173,14 @@ object TextProcessor {
         return sb.toString()
     }
 
-    fun isSystemMessage(raw: String): Boolean = SystemMessageFilter.isSystemMessage(raw)
-
     fun process(raw: String, options: Options): ProcessedMessage? {
         val decoded = decodeHtmlEntities(raw)
-        if (SystemMessageFilter.isSystemMessage(decoded)) return null
-        val cleaned = cleanMessage(decoded, options)
+        val withoutInvisible = decoded.replace(INVISIBLE_REGEX, "")
+        if (SystemMessageFilter.isSystemMessage(withoutInvisible)) return null
+        // Drop entire messages containing links (group ads, spam, URLs)
+        if (options.cleanText && containsLink(withoutInvisible)) return null
+
+        val cleaned = cleanMessage(withoutInvisible, options)
         if (options.removeEmpty && cleaned.isEmpty()) return null
         if (cleaned.isEmpty()) return null
 
@@ -289,7 +234,7 @@ object TextProcessor {
         val sb = StringBuilder()
         fun flush() {
             if (sb.isEmpty()) return
-            var tok = sb.toString().trim('\'', '\u2019', '-', '_')
+            var tok = sb.toString().trim('\'', '’', '-', '_')
             sb.setLength(0)
             if (lang == "ar" && !keepDiacritics) {
                 tok = stripArabicDiacritics(tok)
@@ -300,10 +245,10 @@ object TextProcessor {
         }
 
         for (c in segment) {
-            val isWordChar = when (lang) {
-                "ar" -> isArabicLetter(c) || isArabicDiacriticOrTatweel(c) || c.isDigit()
-                else -> isLatinLetter(c) || c.isDigit() || c == '\'' || c == '\u2019'
-            }
+            val isWordChar = c.isLetter() ||
+                c.isDigit() ||
+                c == '\'' || c == '’' ||
+                (lang == "ar" && (c in 'ً'..'ْ' || c in '\u0653'..'\u0655' || c == '\u0670' || c == 'ـ'))
             if (isWordChar) {
                 sb.append(c)
             } else {

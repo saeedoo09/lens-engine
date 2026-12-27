@@ -5,7 +5,7 @@ import com.example.data.ImportedFileEntity
 import com.example.data.TrainingHistoryEntity
 import com.example.engine.lens.ProjectInspector
 import com.example.engine.processing.ChatImporter
-import com.example.engine.train.QualityReport
+import com.example.engine.processing.SenderScanner
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -136,75 +136,6 @@ class TrainerStateStore(context: Context) {
         }
     }
 
-    fun saveImportReport(skippedFiles: List<ChatImporter.SkippedFile>) {
-        synchronized(this) {
-            val state = loadRawState()
-            val skippedJson = JSONArray().apply {
-                for (s in skippedFiles) {
-                    put(JSONObject().apply {
-                        put("name", s.fileName)
-                        put("reason", s.reason)
-                    })
-                }
-            }
-            state.put("skippedFiles", skippedJson)
-            saveRawState(state)
-        }
-    }
-
-    fun saveSystemFiltered(byFileName: Map<String, Int>) {
-        synchronized(this) {
-            val state = loadRawState()
-            val cleaned = byFileName.filterValues { it > 0 }
-            val obj = JSONObject()
-            for ((name, count) in cleaned) obj.put(name, count)
-            state.put("systemFiltered", obj)
-            state.put("systemFilteredTotal", cleaned.values.sum())
-            saveRawState(state)
-        }
-    }
-
-    fun systemFiltered(): Map<String, Int> = synchronized(this) {
-        val obj = loadRawState().optJSONObject("systemFiltered") ?: return emptyMap()
-        val out = LinkedHashMap<String, Int>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val c = obj.optInt(k, 0)
-            if (c > 0) out[k] = c
-        }
-        out
-    }
-
-    fun clearSystemFiltered() {
-        synchronized(this) {
-            val state = loadRawState()
-            state.remove("systemFiltered")
-            state.remove("systemFilteredTotal")
-            saveRawState(state)
-        }
-    }
-
-    fun saveQualityReport(report: QualityReport) {
-        synchronized(this) {
-            val state = loadRawState()
-            state.put("qualityReport", report.toJson())
-            saveRawState(state)
-        }
-    }
-
-    fun qualityReport(): QualityReport? = synchronized(this) {
-        QualityReport.fromJson(loadRawState().optJSONObject("qualityReport"))
-    }
-
-    fun clearQualityReport() {
-        synchronized(this) {
-            val state = loadRawState()
-            state.remove("qualityReport")
-            saveRawState(state)
-        }
-    }
-
     fun updateProcessingSummary(
         files: List<ImportedFileEntity>,
         messages: Int,
@@ -223,7 +154,6 @@ class TrainerStateStore(context: Context) {
     ) {
         synchronized(this) {
             val state = loadRawState()
-            val skipped = systemFiltered()
             val filesJson = JSONArray().apply {
                 for (f in files) {
                     put(JSONObject().apply {
@@ -236,7 +166,6 @@ class TrainerStateStore(context: Context) {
                         put("messages", f.messageCount)
                         put("duplicates", f.duplicateCount)
                         put("words", f.wordCount)
-                        put("systemSkipped", skipped[f.fileName] ?: 0)
                         put("errorCode", f.errorCode ?: "")
                     })
                 }
@@ -328,6 +257,118 @@ class TrainerStateStore(context: Context) {
             state.put("hasBackup", hasBackup)
             saveRawState(state)
         }
+    }
+
+    fun saveSkippedFiles(skipped: List<ChatImporter.SkippedFile>) {
+        synchronized(this) {
+            val state = loadRawState()
+            val arr = JSONArray()
+            for (s in skipped) {
+                arr.put(JSONObject().apply {
+                    put("name", s.name)
+                    put("reasonCode", s.reasonCode)
+                })
+            }
+            state.put("skippedFiles", arr)
+            saveRawState(state)
+        }
+    }
+
+    fun clearSkippedFiles() {
+        saveSkippedFiles(emptyList())
+    }
+
+    fun saveSenderScan(scan: SenderScanner.ScanResult) {
+        synchronized(this) {
+            val state = loadRawState()
+            val sendersArr = JSONArray()
+            for (s in scan.senders) {
+                sendersArr.put(JSONObject().apply {
+                    put("name", s.name)
+                    put("count", s.count)
+                })
+            }
+            val noSenderArr = JSONArray()
+            for (f in scan.filesWithoutSenders) {
+                noSenderArr.put(JSONObject().apply {
+                    put("id", f.id)
+                    put("name", f.name)
+                    put("format", f.format)
+                    put("messages", f.messageCount)
+                })
+            }
+            state.put("detectedSenders", sendersArr)
+            state.put("filesWithoutSenders", noSenderArr)
+            saveRawState(state)
+        }
+    }
+
+    fun setSenderFilter(
+        enabled: Boolean,
+        allowedSenders: Set<String>,
+        excludedFileIds: Set<Long>,
+        onlyMyMessages: Boolean = enabled
+    ) {
+        synchronized(this) {
+            val state = loadRawState()
+            state.put("senderFilterEnabled", onlyMyMessages)
+            state.put("onlyMyMessages", onlyMyMessages)
+            state.put("allowedSenders", JSONArray().apply { allowedSenders.sorted().forEach { put(it) } })
+            state.put("excludedFileIds", JSONArray().apply { excludedFileIds.sorted().forEach { put(it) } })
+            saveRawState(state)
+        }
+    }
+
+    fun clearSenderData() {
+        synchronized(this) {
+            val state = loadRawState()
+            state.remove("detectedSenders")
+            state.remove("filesWithoutSenders")
+            state.put("senderFilterEnabled", false)
+            state.put("onlyMyMessages", false)
+            state.put("allowedSenders", JSONArray())
+            state.put("excludedFileIds", JSONArray())
+            state.put("skippedFiles", JSONArray())
+            saveRawState(state)
+        }
+    }
+
+    fun isOnlyMyMessages(): Boolean = synchronized(this) {
+        val state = loadRawState()
+        state.optBoolean("onlyMyMessages", state.optBoolean("senderFilterEnabled", false))
+    }
+
+    /** Returns the user's selected sender name(s), or null if none have been chosen yet. */
+    fun getMySendersOrNull(): Set<String>? = synchronized(this) {
+        val state = loadRawState()
+        val arr = state.optJSONArray("allowedSenders") ?: return null
+        val out = LinkedHashSet<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) out += s
+        }
+        out.takeIf { it.isNotEmpty() }
+    }
+
+    fun getAllowedSendersOrNull(): Set<String>? = synchronized(this) {
+        if (!isOnlyMyMessages()) return null
+        val state = loadRawState()
+        val arr = state.optJSONArray("allowedSenders") ?: return emptySet()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) out += s
+        }
+        out
+    }
+
+    fun getExcludedFileIds(): Set<Long> = synchronized(this) {
+        val arr = loadRawState().optJSONArray("excludedFileIds") ?: return emptySet()
+        val out = HashSet<Long>()
+        for (i in 0 until arr.length()) {
+            out += arr.optLong(i)
+        }
+        out
     }
 
     fun buildStateJson(workJson: JSONObject? = null): String = synchronized(this) {

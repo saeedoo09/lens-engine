@@ -18,12 +18,11 @@ class TrainerBridge(
         fun onClearImportedData()
         fun onStartProcessing()
         fun onStartTraining(dryRun: Boolean)
-        fun onRetrainFromScratch()
         fun onCancelTraining()
         fun onCancelWork()
         fun onRestoreBackup()
         fun onExportEngine()
-        fun onExportEngineAnyway()
+        fun onExportGlassBackup()
         fun onTryEngine()
         fun onTryPredict(lang: String, prefix: String, prev2: String, prev: String)
         fun onRunEval()
@@ -33,6 +32,9 @@ class TrainerBridge(
         fun onSetTheme(theme: String)
         fun onSetScreen(screen: String, canGoBack: Boolean)
         fun onHaptic()
+        fun onScanSenders()
+        fun onSetSenderFilter(enabled: Boolean, sendersJson: String, excludedIdsJson: String)
+        fun onClearSkippedFiles()
     }
 
     @JavascriptInterface fun uiReady() = callbacks.onUiReady()
@@ -44,12 +46,11 @@ class TrainerBridge(
     @JavascriptInterface fun clearImportedData() = callbacks.onClearImportedData()
     @JavascriptInterface fun startProcessing() = callbacks.onStartProcessing()
     @JavascriptInterface fun startTraining(dryRun: Boolean) = callbacks.onStartTraining(dryRun)
-    @JavascriptInterface fun retrainFromScratch() = callbacks.onRetrainFromScratch()
     @JavascriptInterface fun cancelTraining() = callbacks.onCancelTraining()
     @JavascriptInterface fun cancelWork() = callbacks.onCancelWork()
     @JavascriptInterface fun restoreBackup() = callbacks.onRestoreBackup()
     @JavascriptInterface fun exportEngine() = callbacks.onExportEngine()
-    @JavascriptInterface fun exportEngineAnyway() = callbacks.onExportEngineAnyway()
+    @JavascriptInterface fun exportGlassBackup() = callbacks.onExportGlassBackup()
     @JavascriptInterface fun tryEngine() = callbacks.onTryEngine()
     @JavascriptInterface fun tryPredict(lang: String, prefix: String, prev2: String, prev: String) =
         callbacks.onTryPredict(lang, prefix, prev2, prev)
@@ -60,4 +61,8 @@ class TrainerBridge(
     @JavascriptInterface fun setTheme(theme: String) = callbacks.onSetTheme(theme)
     @JavascriptInterface fun setScreen(screen: String, canGoBack: Boolean) = callbacks.onSetScreen(screen, canGoBack)
     @JavascriptInterface fun haptic() = callbacks.onHaptic()
+    @JavascriptInterface fun scanSenders() = callbacks.onScanSenders()
+    @JavascriptInterface fun setSenderFilter(enabled: Boolean, sendersJson: String, excludedIdsJson: String) =
+        callbacks.onSetSenderFilter(enabled, sendersJson, excludedIdsJson)
+    @JavascriptInterface fun clearSkippedFiles() = callbacks.onClearSkippedFiles()
 }
